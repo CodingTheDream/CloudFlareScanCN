@@ -96,6 +96,36 @@
 5. **作用范围**：只影响 IPv4 扫描。IPv6 扫描沿用原方式，设置了限制时在日志里提示一句。
 6. **后端接口**：`StartScan` 增加最后两个参数 `targetColos string, nearbyTopN int`；`NewScanner` 的签名不变，新增的 `TargetColos`、`NearbyTopN` 是 `Scanner` 的可选字段。
 
+### 3.7 多平台构建（V5.0.2 起）
+
+上游的 Release 有 Windows、Linux、macOS、Android 共 7 个安装包，但仓库里没有构建脚本，也没有 CI，包都是作者在本机手工构建的。
+本 fork 的情况：
+
+| 平台 | 状态 | 说明 |
+|---|---|---|
+| Windows amd64 / arm64 | 提供 | 在 Windows 上 `wails build` 与 `wails build -platform windows/arm64`，并用界面自动化验证 |
+| Linux amd64 | 提供 | 在一台 Ubuntu 22.04 服务器的容器里构建，见下文；只做了无头启动测试 |
+| Linux arm64 | 提供 | GitHub Actions 的 `ubuntu-22.04-arm` runner 构建；只核对了文件结构、架构和依赖 |
+| macOS | 提供 | GitHub Actions 的 `macos-15-intel` runner 构建 `darwin/universal` 通用包；只核对了文件结构和架构 |
+| Android | 不支持 | Wails v2 不支持 Android。上游的 apk 是作者另外用 Kotlin 写的原生应用（没有 Go 代码，也没有 WebView），源码未公开，仓库里没有 Android 工程 |
+
+其余平台的安装包由 `.github/workflows/release.yml` 构建：推送 `v*` 标签时自动运行，或在 Actions 页面手动指定标签给已有的 Release 补包
+（勾选「试运行」则只构建、不上传）。macOS 任务用的是 Intel 的 Mac runner，因为 2026-12 实测 GitHub 的 arm64 Mac runner 两次排队 15 分钟后被平台取消。
+
+Linux amd64 的构建方式（2026-12-18）：
+
+- **构建机**：局域网里一台 1 核、1.9 GB 内存的 Ubuntu 22.04 服务器，上面还跑着别的服务。全程在带资源上限的 Docker 容器里进行
+  （内存上限 1 GB、1 个 CPU），主机上不装任何开发库，构建完成后删除容器、镜像和工作目录。
+- **环境**：底镜像 `ubuntu:22.04`（glibc 2.35、WebKitGTK 4.0），依赖 `build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.0-dev`，
+  Go 1.26.3（SHA-256 与官方一致），Wails v2.15.0。
+- **网络**：那台服务器直连不了 Docker Hub 和 GitHub。基础镜像从 Docker Hub 官方拉取，拉取时把服务器的默认路由和 DNS 临时指向旁路由，
+  前后共 11 秒（新增一条 metric 更小的默认路由、换上独立的 `resolv.conf`，结束时恢复并核对），镜像摘要与 Docker Hub 官方摘要一致。
+  其余依赖直连国内镜像源（阿里云、goproxy.cn）；源码用 git bundle 从开发机传过去。
+- **验证**：`ldd` 没有缺失的库；在 `xvfb` 虚拟显示里启动 20 秒不崩溃，收到结束信号后正常退出；`readelf` 显示只要求 GLIBC 2.34，
+  依赖 `libwebkit2gtk-4.0.so.37`，与上游的 Linux 包一致。
+- **兼容性**：因为链接的是 WebKitGTK 4.0，只适用于带 4.0 的发行版（Ubuntu 22.04、Debian 12 等）。上游的 Linux 包有同样的限制。
+  要支持只带 4.1 的新发行版，需要用 `-tags webkit2_41` 另外构建一份。
+
 ## 4. 实测对比
 
 同一条大陆线路、相同参数（IPv4、端口 443、并发 150、延迟上限 220、V4 采样 1）。原版为上游 `main` 的代码，新版为本分支。
@@ -140,6 +170,9 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
 | 8 | 提交、推送到 fork | 已完成（2026-12-18，四笔提交已合并到 `main` 并推送，并发布了 GitHub Release V5.0.1） |
 | 9 | 按机房限制扫描范围：设置面板两个输入项、后端限定模式、测试与界面验证 | 已完成（2026-12-18） |
 | 10 | 发布 V5.0.2：提交、推送、GitHub Release | 已完成（2026-12-18） |
+| 11 | 多平台：Linux amd64 构建、无头启动测试、追加到 V5.0.2 Release | 已完成（2026-12-18） |
+| 12 | 发布工作流：GitHub Actions 构建 Linux arm64 与 macOS 通用包，追加到 V5.0.2 Release | 已完成（2026-12-18） |
+| 13 | Android 版（Wails v3 加前端兼容层，见第 7 节） | 待决定 |
 
 ## 6. 验证方式
 
@@ -150,6 +183,10 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
 - 实测用例 `TestLiveIPv4Scan` 默认跳过，设置 `CFSCAN_LIVE=1` 后在真实线路上跑一次完整扫描并打印日志，
   供人工查看：`CFSCAN_LIVE=1 go test -count=1 -run TestLiveIPv4Scan -v .`。
 - 构建与界面验证：`wails build` 后运行 `build/bin/CloudFlareScanCN.exe`。
+- Linux 包的验证：在构建容器里用 `ldd` 确认动态库齐全，再用 `xvfb-run -a timeout 20 ./CloudFlareScanCN` 做无头启动测试
+  （退出码 124 表示程序运行到超时被结束，没有崩溃）；另外用 `readelf -V` 确认 GLIBC 版本要求和 WebKitGTK 的 soname。
+- CI 构建的包：下载后用 Python 的 zipfile 读出可执行文件做静态核对——ELF 头里的架构（x86-64 / AArch64）、GLIBC 版本、
+  WebKitGTK 的 soname；macOS 包解析通用二进制头，确认同时含 x86_64 和 arm64 两个完整切片，并读取 `Info.plist` 的名称与版本。
 - 设置面板的界面验证：正式构建不开放 WebView2 调试端口，改用 Windows 界面自动化（`UIAutomationClient`）操作真实窗口——
   打开设置、填入两个输入项、保存后重新打开核对是否持久化，再分别以「名单」「前 N 个」「两项留空」「名单不命中」四种设置各跑一次 IPv4 扫描并核对日志。
 
@@ -159,6 +196,12 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
 - **探测阶段进度条**：进度按阶段各自计数，探测结束、开始正式扫描时进度条会从 0 重新计。
 - **邻近机房集合是固定的**：写在 `probe.go` 的 `nearbyColos` 里（21 个）。「只扫前几个」从这个集合里选；要扫集合之外的机房（例如洛杉矶），用名单方式。
 - **限定模式按网块取 IP**：一个 /20 网块里少量 IP 会落到别的机房（实测名单 `NRT,SIN` 时约 4% 落到美西），这些 IP 会正常出现在结果里。
+- **Linux 包没有在真实桌面上验证过**：只做了无头启动测试（程序能启动、不崩溃），没有在真实的 Linux 桌面上打开界面操作。
+- **Linux 包只支持 WebKitGTK 4.0**：Ubuntu 24.04、Debian 13、Arch、Fedora 等只带 4.1 的发行版不能运行，需要另构建一份 `webkit2_41` 版本。
+- **Linux arm64 与 macOS 包没有运行验证**：只核对了文件结构、架构（通用二进制的两个切片都完整）和依赖版本，没有在真机上启动过。
+- **没有 Android 安装包**：原因见 3.7 节。可行路线是桌面保持 Wails v2、Android 用 Wails v3 加一层 JS 兼容层
+  （前端包只用到 `window.runtime.EventsOnMultiple`、`EventsOff` 和 6 个 `window.go.main.App.*` 方法，运行时本体由程序注入，兼容层只需转接这几个入口），
+  在 GitHub Actions 上构建。代价：Wails 官方对 Android 仍标注为实验性；本机没有 Android SDK 和模拟器，无法本地实测；Android 上没有「另存为」对话框，导出功能要改；尚未实施。
 - **限制范围只对 IPv4 生效**：IPv6 扫描没有邻近优先，也不受这两个设置影响。
 - **缓存只在内存里**：重启程序后首次扫描会重新探测（约 20 秒）。
 - **IPv6 没有做邻近优先**：只享受了新的度量方式。

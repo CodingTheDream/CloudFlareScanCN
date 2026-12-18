@@ -26,6 +26,17 @@ Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [x
 限定扫描范围的效果（V5.0.2，同一条线路）：两项留空时测量 4524 个 IP、用时 36 秒；名单填 `NRT,SIN` 时只测量 2042 个 IP、
 用时 16 秒，找到的 1468 个 IP 里新加坡 1273 个、东京 138 个。
 
+## 下载与平台支持
+
+到 [Releases](https://github.com/CodingTheDream/CloudFlareScanCN/releases) 下载对应平台的压缩包，解压后直接运行，无需安装。
+
+| 平台 | 是否提供 | 说明 |
+|---|---|---|
+| Windows x64 / ARM64 | 提供 | 运行 `CloudFlareScanCN.exe` |
+| Linux x86-64 / arm64 | 提供（V5.0.2 起） | 单个可执行文件，`chmod +x CloudFlareScanCN` 后运行。需要系统带有 WebKitGTK 4.0（Ubuntu 22.04、Debian 12、Linux Mint 21 等）；只带 WebKitGTK 4.1 的发行版（Ubuntu 24.04、Debian 13、Arch、Fedora）暂不支持 |
+| macOS（Intel 与 Apple 芯片通用） | 提供（V5.0.2 起） | 解压出 `CloudFlareScanCN.app`。应用没有经过 Apple 公证，首次打开会被拦截，处理方法见发布说明 |
+| Android | 不支持 | 桌面版使用的 Wails v2 不支持 Android；上游的 apk 是作者另外用 Kotlin 写的原生应用，源码未公开 |
+
 ## 使用方法
 
 1. （可选）点右上角「设置」，限制扫描范围：
@@ -47,6 +58,16 @@ Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [x
 go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
 wails build
 ```
+
+- **Windows**：产物是 `build/bin/CloudFlareScanCN.exe`；ARM64 用 `wails build -platform windows/arm64`。
+- **Linux**：先装编译依赖（Debian / Ubuntu：`sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.0-dev`），
+  产物是单个可执行文件 `build/bin/CloudFlareScanCN`。在只有 WebKitGTK 4.1 的发行版（Ubuntu 24.04 等）上改装 `libwebkit2gtk-4.1-dev`，
+  并执行 `wails build -tags webkit2_41`；这样编出来的程序只能在这类较新的发行版上运行。
+- **macOS**：需要在装有 Xcode 命令行工具的 Mac 上执行 `wails build`，产物是 `build/bin/<名称>.app`。
+
+发布包的来源：Windows 的两个包在本机构建；Linux x86-64 是在 Ubuntu 22.04 的容器里构建的（只要求 GLIBC 2.34，依赖 WebKitGTK 4.0）；
+Linux arm64 与 macOS 通用包由 [GitHub Actions](.github/workflows/release.yml) 构建——推送 `v*` 标签时自动运行，也可以在 Actions 页面手动运行给已有的 Release 补包。
+详细过程记录在 [docs/PLAN.md](docs/PLAN.md) 的 3.7 节。
 
 产物在 `build/bin/CloudFlareScanCN`。CN 版基于上游 V5.0，版本号从 5.0.1 开始。
 
