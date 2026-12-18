@@ -18,8 +18,8 @@ android {
         // Android 15 起对 targetSdk 35 及以上的应用强制全面屏显示，内容会顶到状态栏和导航栏下面；
         // 这里不做适配，停在 34
         targetSdk = 34
-        versionCode = 50002
-        versionName = "5.0.2"
+        versionCode = 50003
+        versionName = "5.0.3"
 
         // Configure supported ABIs
         ndk {
