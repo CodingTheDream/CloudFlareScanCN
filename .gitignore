@@ -19,3 +19,10 @@ frontend/wailsjs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Android 工程的本地产物（jniLibs 里的 libwails.so 由发布工作流或 NDK 编译生成）
+android/app/build/
+android/app/src/main/jniLibs/
+android/.gradle/
+android/.kotlin/
+android/local.properties
