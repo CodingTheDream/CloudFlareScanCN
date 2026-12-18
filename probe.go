@@ -396,6 +396,16 @@ func formatColoNames(colos []string) string {
 	return strings.Join(parts, ", ")
 }
 
+// formatTopNScopeLine 前 N 个模式的取值说明文案（selected 为实际选中的机房列表）：
+// 设置的个数多于探测到的邻近机房数时明说只命中了几个，其余情况沿用原文案
+func formatTopNScopeLine(topN int, selected []string) string {
+	if topN > len(selected) {
+		return fmt.Sprintf("设置取前 %d 个邻近机房，但线路探测只命中 %d 个：%s，其余机房跳过",
+			topN, len(selected), formatColoNames(selected))
+	}
+	return fmt.Sprintf("按设置取前 %d 个: %s，其余机房跳过", topN, strings.Join(selected, ", "))
+}
+
 // logScanScope 限定模式在扫描前输出范围说明日志（调用方已保证 scope.restricted）
 func (s *Scanner) logScanScope(probe *lineProbe, scope scanScope) {
 	if len(s.TargetColos) > 0 {
@@ -423,7 +433,7 @@ func (s *Scanner) logScanScope(probe *lineProbe, scope scanScope) {
 	for _, st := range ranked[:n] {
 		selected = append(selected, st.colo)
 	}
-	s.log(fmt.Sprintf("按设置取前 %d 个: %s，其余机房跳过", n, strings.Join(selected, ", ")))
+	s.log(formatTopNScopeLine(s.NearbyTopN, selected))
 }
 
 // orderedScopeColos 限定模式选中的机房列表（按名单顺序或延迟排名顺序），用于日志输出

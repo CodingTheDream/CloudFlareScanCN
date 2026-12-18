@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,6 +33,10 @@ type Scanner struct {
 	OnLog      func(msg string)
 	OnProgress func(current, total, found int, speed float64)
 	OnResult   func(result ScanResult)
+
+	// excludedByColo 限定模式下被排除的结果计数（机房码 → 个数）：
+	// 只在度量池锁内写入，池结束后读取，因此无需额外的锁
+	excludedByColo map[string]int
 
 	// context 与取消函数在构造时就创建：扫描开始前调用 Stop() 也不会被吞掉
 	ctx    context.Context
@@ -90,11 +95,15 @@ func (s *Scanner) Run() []ScanResult {
 		}
 		s.log(fmt.Sprintf("已生成 %d 个随机IPv%d IP", len(ips), s.Version))
 		s.log(fmt.Sprintf("开始延迟测试 %d 个IPv%d IP...", len(ips), s.Version))
-		s.runMeasurePool(ctx, ips, len(ips), &found, s.handleScanResult(&results, &found))
+		s.runMeasurePool(ctx, ips, len(ips), &found, s.handleScanResult(&results, &found, scanScope{}))
 	}
 
 	s.log(fmt.Sprintf("扫描结束，共发现 %d 个可用IP", len(results)))
 	if s.Version == 4 {
+		// 限定模式下说明所选机房之外的结果为何没计入，放在地区统计之前
+		if line := formatExcludedResults(s.excludedByColo); line != "" {
+			s.log(line)
+		}
 		s.logNearbyResults(results, scope)
 	}
 	return results
@@ -141,7 +150,7 @@ func (s *Scanner) runIPv4(ctx context.Context, results *[]ScanResult, found *int
 	}
 	ips := planIPsOrFallback(plan, scope, sample)
 	s.log(fmt.Sprintf("开始延迟测试 %d 个IPv4 IP...", len(ips)))
-	s.runMeasurePool(ctx, ips, len(ips), found, s.handleScanResult(results, found))
+	s.runMeasurePool(ctx, ips, len(ips), found, s.handleScanResult(results, found, scope))
 	return scope
 }
 
@@ -199,10 +208,19 @@ func (s *Scanner) runMeasurePool(ctx context.Context, ips []string, total int, f
 }
 
 // handleScanResult 扫描阶段的度量回调（在池锁内调用）：
-// 度量失败视为不可达，延迟超上限的不保留
-func (s *Scanner) handleScanResult(results *[]ScanResult, found *int) func(ip string, latency float64, iata string, err error) {
+// 度量失败视为不可达，延迟超上限的不保留；
+// 限定模式下机房不在所选范围内的结果不计入结果列表、不上报页面、不计入已发现，
+// 只按机房码记入排除计数（如选了香港时少数 IP 被路由到 LAX/SJC/SEA）
+func (s *Scanner) handleScanResult(results *[]ScanResult, found *int, scope scanScope) func(ip string, latency float64, iata string, err error) {
 	return func(ip string, latency float64, iata string, err error) {
 		if err != nil || latency > float64(s.LatencyThreshold) {
+			return
+		}
+		if scope.restricted && !scope.colos[iata] {
+			if s.excludedByColo == nil {
+				s.excludedByColo = make(map[string]int)
+			}
+			s.excludedByColo[iata]++
 			return
 		}
 		result := ScanResult{
@@ -238,4 +256,19 @@ func (s *Scanner) log(msg string) {
 	if s.OnLog != nil {
 		s.OnLog(msg)
 	}
+}
+
+// formatExcludedResults 限定模式的收尾日志行：所选机房之外被排除的结果按机房码汇总，
+// 按数量降序、数量相同按机房码升序；没有排除时返回空串（不打日志）
+func formatExcludedResults(excluded map[string]int) string {
+	if len(excluded) == 0 {
+		return ""
+	}
+	total := 0
+	parts := make([]string, 0, len(excluded))
+	for _, colo := range sortColosByCount(excluded) {
+		parts = append(parts, fmt.Sprintf("%s %d 个", colo, excluded[colo]))
+		total += excluded[colo]
+	}
+	return fmt.Sprintf("所选机房之外的 IP 未计入结果：%s，共 %d 个", strings.Join(parts, "，"), total)
 }
