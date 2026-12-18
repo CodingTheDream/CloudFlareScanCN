@@ -128,6 +128,12 @@ jobs:
     timeout-minutes: 60
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
+      # 测试签名：没有正式证书，apk 用一把固定的测试密钥签名，密钥文件放在 Gradle 缓存里（见下方步骤）。
+      # 路径要写绝对的：Gradle 和 keytool 都不会展开 ~，GitHub 的 ubuntu runner 的用户目录固定是 /home/runner
+      ANDROID_KEYSTORE_FILE: /home/runner/.android/cfscan-test.jks
+      ANDROID_KEYSTORE_PASSWORD: android
+      ANDROID_KEY_ALIAS: cfscan
+      ANDROID_KEY_PASSWORD: android
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -166,22 +172,34 @@ jobs:
           ls -la android/app/src/main/jniLibs/arm64-v8a
 
       - name: 缓存 Gradle 依赖
-        # 调试证书（~/.android/debug.keystore）也放在缓存里：缓存命中时签名保持不变，
+        # 测试签名用的密钥文件也放在缓存里：缓存命中时签名保持不变，
         # 新构建的 apk 可以直接覆盖安装，不用先卸载
         uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-            ~/.android/debug.keystore
-          key: gradle-v2-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/settings.gradle', 'android/app/build.gradle', 'android/gradle.properties') }}
+            /home/runner/.android/cfscan-test.jks
+          key: gradle-v3-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/settings.gradle', 'android/app/build.gradle', 'android/gradle.properties') }}
+          # 找不到本版本的缓存时，先用上一版的依赖，省得重新下载
+          restore-keys: gradle-v2-${{ runner.os }}-
+
+      - name: 准备测试签名密钥
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f "$ANDROID_KEYSTORE_FILE" ]; then
+            keytool -genkeypair -keystore "$ANDROID_KEYSTORE_FILE" \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
+              -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10950 \
+              -dname "CN=CloudFlareScanCN Test, O=CodingTheDream, C=CN"
+          fi
+          keytool -list -v -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" | grep 'Valid from'
 
       - name: 打包 APK
-        # 没有配置正式签名时用调试证书签名，可以直接安装，但不能上应用商店
+        # 用上面的测试密钥签名，可以直接安装，但不能上应用商店
         run: |
           cd android
           chmod +x gradlew
-          echo "构建前的调试证书:"; ls -la ~/.android/ 2>&1 | head -5
           # Maven Central 会按出口 IP 限流，GitHub runner 偶尔收到 429（Too Many Requests），隔一会儿重试即可
           for attempt in 1 2 3 4; do
             if ./gradlew assembleRelease; then break; fi
@@ -189,8 +207,7 @@ jobs:
             echo "第 $attempt 次打包失败，90 秒后重试"
             sleep 90
           done
-          echo "构建后的调试证书:"; ls -la ~/.android/ 2>&1 | head -5
-          keytool -printcert -jarfile app/build/outputs/apk/release/app-release.apk 2>&1 | grep -E 'Valid from' | head -2
+          keytool -printcert -jarfile app/build/outputs/apk/release/app-release.apk 2>&1 | grep 'Valid from'
           cd ..
           mkdir -p dist
           VERSION="${TAG#v}"
