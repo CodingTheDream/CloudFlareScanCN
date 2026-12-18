@@ -21,3 +21,29 @@
     flex: 1 1 0;
     max-width: 120px;
 }
+
+/* 设置面板最宽只有屏幕的 90%，比桌面窗口窄：一行放不下两个设置项时换行，否则右边那一项会被截掉；
+   “只扫前几个邻近机房（0=全部）”这样的长标签配输入框放不下时，输入框换到标签下一行 */
+.app-container .settings-panel .settings-row {
+    flex-wrap: wrap;
+}
+.app-container .settings-panel .settings-item {
+    flex-wrap: wrap;
+    min-width: 0;
+}
+/* 软键盘弹出后可视高度变小，面板可能比屏幕还高：遮罩层可以滚动，面板放不下时从顶部开始排，
+   而不是居中后上下都被裁掉（margin:auto 在放得下时仍然居中） */
+.app-container .settings-overlay {
+    align-items: flex-start;
+    overflow-y: auto;
+}
+.app-container .settings-panel {
+    margin: auto;
+}
+
+/* 标题居中、“设置”按钮贴右，屏幕窄于约 400 像素时两者挨得很近甚至叠在一起：窄屏下标题字号随宽度缩小 */
+@media (max-width: 399px) {
+    .app-container .title {
+        font-size: clamp(20px, 6.2vw, 24px);
+    }
+}
