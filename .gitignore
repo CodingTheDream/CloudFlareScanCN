@@ -1,0 +1,21 @@
+# 构建产物
+/build/bin/
+*.exe
+*.syso
+*.apk
+*.dmg
+
+# Python
+__pycache__/
+*.pyc
+
+# 前端依赖与缓存（frontend/dist 里取回的产物已入库，不在此列）
+node_modules/
+# wails build 每次自动生成的绑定代码
+frontend/wailsjs/
+
+# IDE 与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
