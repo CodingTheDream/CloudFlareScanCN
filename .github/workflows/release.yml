@@ -6,6 +6,7 @@
 #     勾选「试运行」则只构建并保存为工作流产物，不上传，用来验证工作流的改动
 #
 # Windows 的两个包在本机构建并验证，不在这里构建；需要增加平台时在 matrix 里加一行即可。
+# Android 单独一个任务：后端用 Wails v3 编成共享库，再由 Gradle 打成 apk（只用 arm64）。
 name: 构建安装包
 
 on:
@@ -63,8 +64,9 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
-          # 手动运行时检出标签指向的提交，保证构建的是发布对应的代码
-          ref: ${{ inputs.tag || github.ref_name }}
+          # 构建标签指向的提交，保证构建的是发布对应的代码；
+          # 试运行例外：构建运行工作流时所选的分支，这样标签还没打时也能验证新代码
+          ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run && github.ref_name) || inputs.tag || github.ref_name }}
 
       - name: 安装 Linux 编译依赖
         if: runner.os == 'Linux'
@@ -119,3 +121,83 @@ jobs:
         with:
           name: CloudFlareScanCN-${{ env.TAG }}-${{ matrix.suffix }}
           path: dist/*.zip
+
+  android:
+    name: Android arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run && github.ref_name) || inputs.tag || github.ref_name }}
+
+      - name: 安装 Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: 安装 Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: 检查代码
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          go test ./...
+
+      - name: 编译 Go 共享库
+        # 与桌面版不同的部分都带 android 编译标签（main_android.go、bridge_android.go）
+        run: |
+          NDK="${ANDROID_NDK:-$ANDROID_NDK_LATEST_HOME}"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64"
+          export CC="$TOOLCHAIN/bin/aarch64-linux-android21-clang"
+          export CGO_ENABLED=1 GOOS=android GOARCH=arm64
+          # Android 15 起的部分设备使用 16 KB 内存页，共享库要按 16 KB 对齐才能加载
+          export CGO_LDFLAGS="-Wl,-z,max-page-size=16384"
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          go build -buildmode=c-shared -tags production,android -trimpath -buildvcs=false \
+            -ldflags="-w -s" -o android/app/src/main/jniLibs/arm64-v8a/libwails.so .
+          ls -la android/app/src/main/jniLibs/arm64-v8a
+
+      - name: 打包 APK
+        # 没有配置正式签名时用调试证书签名，可以直接安装，但不能上应用商店
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+          cd ..
+          mkdir -p dist
+          VERSION="${TAG#v}"
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/CloudFlareScanCN-V${VERSION}-android-arm64.apk"
+          for f in lib/arm64-v8a/libwails.so classes.dex AndroidManifest.xml; do
+            unzip -l dist/*.apk | grep -q " $f$" || { echo "APK 里缺少 $f"; exit 1; }
+          done
+          unzip -l dist/*.apk | grep 'lib/arm64-v8a/libwails.so'
+          ls -la dist
+
+      - name: 计算校验值
+        run: sha256sum dist/*
+
+      - name: 上传到 Release
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes
+          fi
+
+      - name: 保存为工作流产物（仅试运行）
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: CloudFlareScanCN-${{ env.TAG }}-android-arm64
+          path: dist/*.apk
