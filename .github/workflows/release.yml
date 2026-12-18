@@ -45,9 +45,11 @@ jobs:
             platform: linux/arm64
             artifact: CloudFlareScanCN
             suffix: linux-arm64
-          # 通用包同时包含 Intel 与 Apple 芯片两种架构
+          # 通用包同时包含 Intel 与 Apple 芯片两种架构。
+          # 用 Intel 的 Mac runner：2026-12 实测 GitHub 的 arm64 Mac runner 经常排不到机器
+          # （等 15 分钟后被平台取消），Intel 机器上同样能构建出通用包
           - name: macOS 通用包
-            os: macos-latest
+            os: macos-15-intel
             platform: darwin/universal
             artifact: CloudFlareScanCN
             suffix: macos-universal
@@ -76,15 +78,17 @@ jobs:
       - name: 打包
         run: |
           mkdir -p dist
+          # 文件名统一用大写 V（CloudFlareScanCN-V5.0.2-<平台>.zip），标签里的 v 去掉
+          VERSION="${TAG#v}"
           if [ "$RUNNER_OS" = "macOS" ]; then
             # Wails 用 wails.json 里的 name 给 .app 命名（cf-scanner-cn.app），这里改成输出文件名
             app=(build/bin/*.app)
             mv "${app[0]}" "dist/CloudFlareScanCN.app"
-            ditto -c -k --keepParent "dist/CloudFlareScanCN.app" "dist/CloudFlareScanCN-${TAG}-${{ matrix.suffix }}.zip"
+            ditto -c -k --keepParent "dist/CloudFlareScanCN.app" "dist/CloudFlareScanCN-V${VERSION}-${{ matrix.suffix }}.zip"
             rm -rf "dist/CloudFlareScanCN.app"
           else
             # zip 会保留可执行权限
-            (cd build/bin && zip -q -X "../../dist/CloudFlareScanCN-${TAG}-${{ matrix.suffix }}.zip" "${{ matrix.artifact }}")
+            (cd build/bin && zip -q -X "../../dist/CloudFlareScanCN-V${VERSION}-${{ matrix.suffix }}.zip" "${{ matrix.artifact }}")
           fi
           ls -la dist
 
