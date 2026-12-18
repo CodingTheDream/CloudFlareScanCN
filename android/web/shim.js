@@ -2,11 +2,10 @@
 // 前端是按 Wails v2 的调用约定打包的，这里用 Wails v3 的运行时模拟出同样的
 // window.go / window.runtime，前端产物因此不用重新打包。
 import { Call, Events } from '/wails/runtime.js';
+import { SERVICE } from '/service.js';
 
-// v3 按名调用后端方法，名字是“模块路径.类型名.方法名”。
-// 模块路径一旦变化，android_shim_test.go 会报出来。
-const SERVICE = 'cf-scanner.App.';
-
+// v3 按名调用后端方法，名字是“包路径.类型名.方法名”。前缀 SERVICE 由程序启动时算出来放在
+// /service.js 里，不在这里写死：以共享库方式编译时包路径和 go.mod 里的模块路径不一样。
 const METHODS = [
   'StartScan',
   'StopScan',

@@ -46,10 +46,11 @@ func main() {
 			application.NewService(NewApp()),
 		},
 		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(overlayFS{
+			// 页面先从 /service.js 拿到后端方法的全名前缀，再由 shim.js 调用（原因见 boundServiceName）
+			Handler: withServiceScript(application.AssetFileServerFS(overlayFS{
 				base: mustSub(frontendAssets, "frontend/dist"),
 				top:  mustSub(androidWebAssets, "android/web"),
-			}),
+			})),
 		},
 	})
 
