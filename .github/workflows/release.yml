@@ -165,12 +165,26 @@ jobs:
             -ldflags="-w -s" -o android/app/src/main/jniLibs/arm64-v8a/libwails.so .
           ls -la android/app/src/main/jniLibs/arm64-v8a
 
+      - name: 缓存 Gradle 依赖
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/settings.gradle', 'android/app/build.gradle', 'android/gradle.properties') }}
+
       - name: 打包 APK
         # 没有配置正式签名时用调试证书签名，可以直接安装，但不能上应用商店
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease
+          # Maven Central 会按出口 IP 限流，GitHub runner 偶尔收到 429（Too Many Requests），隔一会儿重试即可
+          for attempt in 1 2 3 4; do
+            if ./gradlew assembleRelease; then break; fi
+            if [ "$attempt" = 4 ]; then exit 1; fi
+            echo "第 $attempt 次打包失败，90 秒后重试"
+            sleep 90
+          done
           cd ..
           mkdir -p dist
           VERSION="${TAG#v}"
