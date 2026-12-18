@@ -164,7 +164,13 @@ public class MainActivity extends AppCompatActivity {
                             java.util.Map<String, String> headers = new java.util.HashMap<>();
                             headers.put("Access-Control-Allow-Origin", "*");
                             headers.put("Cache-Control", "no-cache");
-                            headers.put("Content-Type", "application/json");
+
+                            // /wails/ 下既有返回 JSON 的运行时接口，也有 runtime.js 这样的
+                            // ES 模块脚本。浏览器对模块脚本严格检查 MIME 类型，脚本按
+                            // JSON 返回会被拒绝加载，所以 .js 要按 JavaScript 返回。
+                            String mimeType = path.endsWith(".js")
+                                    ? "application/javascript" : "application/json";
+                            headers.put("Content-Type", mimeType);
 
                             // Detect error envelopes: if the body starts with
                             // {"ok":false, return HTTP 500 so the fallback
@@ -181,7 +187,7 @@ public class MainActivity extends AppCompatActivity {
                             }
 
                             return new WebResourceResponse(
-                                "application/json",
+                                mimeType,
                                 "UTF-8",
                                 status,
                                 reason,
