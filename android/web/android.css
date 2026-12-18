@@ -3,3 +3,21 @@
 .settings-row:has(.settings-select) {
     display: none;
 }
+
+/* 手机屏幕比桌面窗口窄（常见 360～430 像素）：按钮平分一行宽度，避免被裁掉或折成两行 */
+.app-container .row .btn {
+    width: auto;
+    flex: 1 1 0;
+    max-width: 120px;
+}
+.app-container .tab-bar .tab-btn {
+    width: auto;
+    flex: 1 1 0;
+    max-width: 180px;
+}
+.app-container .row-third .region-select-wrapper,
+.app-container .row-third .input-group {
+    width: auto;
+    flex: 1 1 0;
+    max-width: 120px;
+}
