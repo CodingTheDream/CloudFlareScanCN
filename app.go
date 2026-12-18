@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
 )
@@ -59,10 +58,10 @@ func (a *App) StartScan(version int, port int, maxWorkers int, latencyThreshold 
 		a.EmitLog(msg)
 	}
 	scanner.OnProgress = func(current, total, found int, speed float64) {
-		runtime.EventsEmit(a.ctx, "scan-progress", current, total, found, speed)
+		a.emit("scan-progress", current, total, found, speed)
 	}
 	scanner.OnResult = func(result ScanResult) {
-		runtime.EventsEmit(a.ctx, "scan-result", result)
+		a.emit("scan-result", result)
 	}
 
 	go func() {
@@ -72,7 +71,7 @@ func (a *App) StartScan(version int, port int, maxWorkers int, latencyThreshold 
 		a.scanning = false
 		a.currentScanner = nil
 		a.mu.Unlock()
-		runtime.EventsEmit(a.ctx, "scan-completed", results)
+		a.emit("scan-completed", results)
 		a.EmitLog(fmt.Sprintf("扫描完成，共发现 %d 个可用 IP", len(results)))
 	}()
 }
@@ -112,14 +111,14 @@ func (a *App) StartFullSpeedTest(maxCount int, port int) {
 		a.EmitLog(msg)
 	}
 	tester.OnProgress = func(current, total int) {
-		runtime.EventsEmit(a.ctx, "speed-progress", current, total)
+		a.emit("speed-progress", current, total)
 	}
 	tester.OnComplete = func(results []SpeedResult) {
 		a.mu.Lock()
 		a.speedTesting = false
 		a.currentSpeedTester = nil
 		a.mu.Unlock()
-		runtime.EventsEmit(a.ctx, "speed-completed", results)
+		a.emit("speed-completed", results)
 		a.EmitLog(fmt.Sprintf("测速完成，成功测速 %d 个 IP", len(results)))
 	}
 
@@ -153,14 +152,14 @@ func (a *App) StartRegionSpeedTest(regionCode string, maxCount int, port int) {
 		a.EmitLog(msg)
 	}
 	tester.OnProgress = func(current, total int) {
-		runtime.EventsEmit(a.ctx, "speed-progress", current, total)
+		a.emit("speed-progress", current, total)
 	}
 	tester.OnComplete = func(results []SpeedResult) {
 		a.mu.Lock()
 		a.speedTesting = false
 		a.currentSpeedTester = nil
 		a.mu.Unlock()
-		runtime.EventsEmit(a.ctx, "speed-completed", results)
+		a.emit("speed-completed", results)
 		a.EmitLog(fmt.Sprintf("地区测速完成，成功测速 %d 个 IP", len(results)))
 	}
 
@@ -193,13 +192,11 @@ func (a *App) ExportResults(results []SpeedResult, mode string) (string, error) 
 
 // exportCSV 导出为 CSV（GBK 编码，Excel 打开中文不乱码）
 func (a *App) exportCSV(results []SpeedResult) (string, error) {
-	savePath, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		DefaultDirectory: ".",
-		DefaultFilename:  fmt.Sprintf("cfs_results_%s.csv", time.Now().Format("20060102")),
-		Title:            "保存测速结果 (CSV)",
-		Filters: []runtime.FileFilter{
-			{DisplayName: "CSV文件", Pattern: "*.csv"},
-		},
+	savePath, err := a.saveDialog(saveDialogOptions{
+		defaultFilename: fmt.Sprintf("cfs_results_%s.csv", time.Now().Format("20060102")),
+		title:           "保存测速结果 (CSV)",
+		filterName:      "CSV文件",
+		filterPattern:   "*.csv",
 	})
 	if err != nil {
 		return "", err
@@ -253,13 +250,11 @@ func (a *App) exportCSV(results []SpeedResult) (string, error) {
 // IPv4:  104.24.0.232:8443#SIN 新加坡 (76ms  23MB/s)
 // IPv6:  [2606:4700::]:2053#NRT 日本 (36ms  53MB/s)
 func (a *App) exportCM(results []SpeedResult) (string, error) {
-	savePath, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		DefaultDirectory: ".",
-		DefaultFilename:  fmt.Sprintf("cfs_cm_%s.txt", time.Now().Format("20060102")),
-		Title:            "保存测速结果 (CM自定义格式)",
-		Filters: []runtime.FileFilter{
-			{DisplayName: "文本文件", Pattern: "*.txt"},
-		},
+	savePath, err := a.saveDialog(saveDialogOptions{
+		defaultFilename: fmt.Sprintf("cfs_cm_%s.txt", time.Now().Format("20060102")),
+		title:           "保存测速结果 (CM自定义格式)",
+		filterName:      "文本文件",
+		filterPattern:   "*.txt",
 	})
 	if err != nil {
 		return "", err
@@ -305,7 +300,7 @@ func (a *App) exportCM(results []SpeedResult) (string, error) {
 }
 
 func (a *App) EmitLog(msg string) {
-	runtime.EventsEmit(a.ctx, "log-message", msg)
+	a.emit("log-message", msg)
 }
 
 func (a *App) GetChineseName(iataCode string) string {

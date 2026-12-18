@@ -1,0 +1,5 @@
+/* Android 版不提供导出：隐藏“导出结果”按钮和设置里的“导出格式” */
+.btn-purple,
+.settings-row:has(.settings-select) {
+    display: none;
+}
