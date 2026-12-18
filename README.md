@@ -35,7 +35,7 @@ Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [x
 | Windows x64 / ARM64 | 提供 | 运行 `CloudFlareScanCN.exe` |
 | Linux x86-64 / arm64 | 提供（V5.0.2 起） | 单个可执行文件，`chmod +x CloudFlareScanCN` 后运行。需要系统带有 WebKitGTK 4.0（Ubuntu 22.04、Debian 12、Linux Mint 21 等）；只带 WebKitGTK 4.1 的发行版（Ubuntu 24.04、Debian 13、Arch、Fedora）暂不支持 |
 | macOS（Intel 与 Apple 芯片通用） | 提供（V5.0.2 起） | 解压出 `CloudFlareScanCN.app`。应用没有经过 Apple 公证，首次打开会被拦截，处理方法见发布说明 |
-| Android（arm64） | 测试版 | 下载 apk 直接安装（Android 5.0 及以上，需要较新的系统 WebView）。扫描、停止、地区测速、完全测速、复制 IP 都可用，没有「导出结果」。桌面版用的 Wails v2 不支持 Android，Android 版改用 Wails v3 加一层前端兼容层实现；目前只做到构建通过和静态核对，还没有在真机上验证过 |
+| Android（arm64） | 测试中 | 下载 apk 直接安装（Android 5.0 及以上，需要较新的系统 WebView）。扫描、停止、地区测速、完全测速、复制 IP 都可用，没有「导出结果」。桌面版用的 Wails v2 不支持 Android，Android 版改用 Wails v3 加一层前端兼容层实现；目前只在一台真机上确认了页面能加载，完整流程还在验证 |
 
 ## 使用方法
 
