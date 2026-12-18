@@ -181,6 +181,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
+          echo "构建前的调试证书:"; ls -la ~/.android/ 2>&1 | head -5
           # Maven Central 会按出口 IP 限流，GitHub runner 偶尔收到 429（Too Many Requests），隔一会儿重试即可
           for attempt in 1 2 3 4; do
             if ./gradlew assembleRelease; then break; fi
@@ -188,6 +189,8 @@ jobs:
             echo "第 $attempt 次打包失败，90 秒后重试"
             sleep 90
           done
+          echo "构建后的调试证书:"; ls -la ~/.android/ 2>&1 | head -5
+          keytool -printcert -jarfile app/build/outputs/apk/release/app-release.apk 2>&1 | grep -E 'Valid from' | head -2
           cd ..
           mkdir -p dist
           VERSION="${TAG#v}"
