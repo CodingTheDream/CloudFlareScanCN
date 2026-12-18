@@ -2,7 +2,8 @@
 #
 # 触发方式：
 #   - 推送 v* 标签：给这个标签对应的 Release 上传安装包（Release 不存在时会自动创建）
-#   - 在 Actions 页面手动运行并填写标签名：给已经存在的 Release 补包
+#   - 在 Actions 页面手动运行并填写标签名：给已经存在的 Release 补包；
+#     勾选「试运行」则只构建并保存为工作流产物，不上传，用来验证工作流的改动
 #
 # Windows 的两个包在本机构建并验证，不在这里构建；需要增加平台时在 matrix 里加一行即可。
 name: 构建安装包
@@ -14,9 +15,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 上传到哪个 Release（标签名，例如 v5.0.2）
+        description: 构建哪个标签的代码并上传到对应的 Release（标签名，例如 v5.0.2）
         required: true
         type: string
+      dry_run:
+        description: 试运行：只构建并保存为工作流产物，不上传到 Release
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -55,7 +61,7 @@ jobs:
             suffix: macos-universal
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # 手动运行时检出标签指向的提交，保证构建的是发布对应的代码
           ref: ${{ inputs.tag || github.ref_name }}
@@ -65,7 +71,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.0-dev
 
       - name: 安装 Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
 
@@ -92,13 +98,24 @@ jobs:
           fi
           ls -la dist
 
-      - name: 计算校验值并上传到 Release
+      - name: 计算校验值
+        run: |
+          if command -v sha256sum >/dev/null 2>&1; then sha256sum dist/*.zip; else shasum -a 256 dist/*.zip; fi
+
+      - name: 上传到 Release
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if command -v sha256sum >/dev/null 2>&1; then sha256sum dist/*.zip; else shasum -a 256 dist/*.zip; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.zip --clobber
           else
             gh release create "$TAG" dist/*.zip --title "$TAG" --generate-notes
           fi
+
+      - name: 保存为工作流产物（仅试运行）
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: CloudFlareScanCN-${{ env.TAG }}-${{ matrix.suffix }}
+          path: dist/*.zip
