@@ -166,12 +166,15 @@ jobs:
           ls -la android/app/src/main/jniLibs/arm64-v8a
 
       - name: 缓存 Gradle 依赖
+        # 调试证书（~/.android/debug.keystore）也放在缓存里：缓存命中时签名保持不变，
+        # 新构建的 apk 可以直接覆盖安装，不用先卸载
         uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/settings.gradle', 'android/app/build.gradle', 'android/gradle.properties') }}
+            ~/.android/debug.keystore
+          key: gradle-v2-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/settings.gradle', 'android/app/build.gradle', 'android/gradle.properties') }}
 
       - name: 打包 APK
         # 没有配置正式签名时用调试证书签名，可以直接安装，但不能上应用商店
