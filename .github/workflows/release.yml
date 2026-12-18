@@ -6,7 +6,8 @@
 #     勾选「试运行」则只构建并保存为工作流产物，不上传，用来验证工作流的改动
 #
 # Windows 的两个包在本机构建并验证，不在这里构建；需要增加平台时在 matrix 里加一行即可。
-# Android 单独一个任务：后端用 Wails v3 编成共享库，再由 Gradle 打成 apk（只用 arm64）。
+# Android 单独一个任务：后端用 Wails v3 编成共享库，再由 Gradle 打成 apk（只用 arm64），
+# 用仓库 Secrets 里的正式密钥签名；没有配置 Secrets 时只有试运行能跑（改用测试密钥）。
 name: 构建安装包
 
 on:
@@ -52,6 +53,11 @@ jobs:
             platform: linux/arm64
             artifact: CloudFlareScanCN
             suffix: linux-arm64
+          - name: Linux amd64
+            os: ubuntu-22.04
+            platform: linux/amd64
+            artifact: CloudFlareScanCN
+            suffix: linux-amd64
           # 通用包同时包含 Intel 与 Apple 芯片两种架构。
           # 用 Intel 的 Mac runner：2026-12 实测 GitHub 的 arm64 Mac runner 经常排不到机器
           # （等 15 分钟后被平台取消），Intel 机器上同样能构建出通用包
@@ -128,12 +134,16 @@ jobs:
     timeout-minutes: 60
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
-      # 测试签名：没有正式证书，apk 用一把固定的测试密钥签名，密钥文件放在 Gradle 缓存里（见下方步骤）。
+      # 推送标签、或手动补包（不是试运行）时为 true：这种运行会上传到 Release，必须用正式签名
+      RELEASE_RUN: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
+      # 正式签名密钥存在仓库 Secrets 里，名字见下方「准备签名密钥」步骤；这里只放解出来的密钥文件的路径。
       # 路径要写绝对的：Gradle 和 keytool 都不会展开 ~，GitHub 的 ubuntu runner 的用户目录固定是 /home/runner
-      ANDROID_KEYSTORE_FILE: /home/runner/.android/cfscan-test.jks
-      ANDROID_KEYSTORE_PASSWORD: android
-      ANDROID_KEY_ALIAS: cfscan
-      ANDROID_KEY_PASSWORD: android
+      ANDROID_KEYSTORE_FILE: /home/runner/.android/cfscan-release.p12
+      HAS_RELEASE_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      # 口令和别名优先取 Secrets；没有配置时是下方步骤生成的测试密钥的值
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'android' }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'cfscan' }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'android' }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
@@ -172,7 +182,7 @@ jobs:
           ls -la android/app/src/main/jniLibs/arm64-v8a
 
       - name: 缓存 Gradle 依赖
-        # 测试签名用的密钥文件也放在缓存里：缓存命中时签名保持不变，
+        # 没有正式签名密钥时用的测试密钥文件也放在缓存里：缓存命中时签名保持不变，
         # 新构建的 apk 可以直接覆盖安装，不用先卸载
         uses: actions/cache@v6
         with:
@@ -184,19 +194,44 @@ jobs:
           # 找不到本版本的缓存时，先用上一版的依赖，省得重新下载
           restore-keys: gradle-v2-${{ runner.os }}-
 
-      - name: 准备测试签名密钥
+      - name: 准备签名密钥
+        # 正式签名：密钥文件以 base64 存在仓库 Secret ANDROID_KEYSTORE_BASE64 里，每次运行现解出来，不进缓存。
+        # 没有配置 Secrets 时只有试运行能继续（退回一把放在 Gradle 缓存里的测试密钥）；
+        # 要上传到 Release 的运行直接失败，免得发出不能覆盖升级的包
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           mkdir -p ~/.android
-          if [ ! -f "$ANDROID_KEYSTORE_FILE" ]; then
-            keytool -genkeypair -keystore "$ANDROID_KEYSTORE_FILE" \
-              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
-              -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10950 \
-              -dname "CN=CloudFlareScanCN Test, O=CodingTheDream, C=CN"
+          if [ "$HAS_RELEASE_KEY" = "true" ]; then
+            if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+              echo "::error::Android 签名的 Secrets 不全：ANDROID_KEYSTORE_PASSWORD、ANDROID_KEY_ALIAS、ANDROID_KEY_PASSWORD 都要配置"
+              exit 1
+            fi
+            echo "$KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_FILE"
+            echo "使用仓库 Secrets 里的正式签名密钥"
+          else
+            if [ "$RELEASE_RUN" = "true" ]; then
+              echo "::error::这次运行要上传到 Release，必须用正式签名：请在仓库的 Settings → Secrets and variables → Actions 里配置 ANDROID_KEYSTORE_BASE64 等四项"
+              exit 1
+            fi
+            export ANDROID_KEYSTORE_FILE=/home/runner/.android/cfscan-test.jks
+            echo "ANDROID_KEYSTORE_FILE=$ANDROID_KEYSTORE_FILE" >> "$GITHUB_ENV"
+            if [ ! -f "$ANDROID_KEYSTORE_FILE" ]; then
+              keytool -genkeypair -keystore "$ANDROID_KEYSTORE_FILE" \
+                -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
+                -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10950 \
+                -dname "CN=CloudFlareScanCN Test, O=CodingTheDream, C=CN"
+            fi
+            echo "没有配置正式签名密钥，试运行改用测试密钥"
           fi
-          keytool -list -v -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" | grep 'Valid from'
+          # 打印证书有效期和指纹，核对每次发布用的是哪把密钥
+          keytool -list -v -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" | grep -E 'Valid from|SHA256:'
 
       - name: 打包 APK
-        # 用上面的测试密钥签名，可以直接安装，但不能上应用商店
+        # 用上面准备的密钥签名
         run: |
           cd android
           chmod +x gradlew
@@ -207,7 +242,7 @@ jobs:
             echo "第 $attempt 次打包失败，90 秒后重试"
             sleep 90
           done
-          keytool -printcert -jarfile app/build/outputs/apk/release/app-release.apk 2>&1 | grep 'Valid from'
+          keytool -printcert -jarfile app/build/outputs/apk/release/app-release.apk 2>&1 | grep -E 'Valid from|SHA256:'
           cd ..
           mkdir -p dist
           VERSION="${TAG#v}"
