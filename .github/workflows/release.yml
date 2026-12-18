@@ -184,15 +184,19 @@ jobs:
       - name: 缓存 Gradle 依赖
         # 没有正式签名密钥时用的测试密钥文件也放在缓存里：缓存命中时签名保持不变，
         # 新构建的 apk 可以直接覆盖安装，不用先卸载
+        # 缓存键只取决定依赖版本的几个文件，不含 android/app/build.gradle：那里改的只是版本号，
+        # 发版时不该让缓存失效（重新下载全部依赖时 Maven Central 经常限流，2026-12-19 连续 12 次都是 429）
         uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
             /home/runner/.android/cfscan-test.jks
-          key: gradle-v3-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/settings.gradle', 'android/app/build.gradle', 'android/gradle.properties') }}
-          # 找不到本版本的缓存时，先用上一版的依赖，省得重新下载
-          restore-keys: gradle-v2-${{ runner.os }}-
+          key: gradle-v4-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/build.gradle', 'android/settings.gradle', 'android/gradle.properties') }}
+          # 找不到本版本的缓存时，先用之前的依赖，缺的现场下载
+          restore-keys: |
+            gradle-v4-${{ runner.os }}-
+            gradle-v3-${{ runner.os }}-
 
       - name: 准备签名密钥
         # 正式签名：密钥文件以 base64 存在仓库 Secret ANDROID_KEYSTORE_BASE64 里，每次运行现解出来，不进缓存。
