@@ -75,7 +75,8 @@ wails build
     -ldflags="-w -s" -o android/app/src/main/jniLibs/arm64-v8a/libwails.so .
   (cd android && ./gradlew assembleRelease)
   ```
-  产物是 `android/app/build/outputs/apk/release/app-release.apk`。没有设置签名用的环境变量（`ANDROID_KEYSTORE_FILE` 等）时用调试证书签名，可以直接安装。
+  产物是 `android/app/build/outputs/apk/release/app-release.apk`。没有设置签名用的环境变量（`ANDROID_KEYSTORE_FILE` 等）时用调试证书签名，可以直接安装；
+  GitHub Actions 构建的包用一把固定的测试密钥签名，同一批缓存里的构建可以互相覆盖安装。
   前端改了文件名之后要同步修改 `android/web/index.html` 里的引用，`go test` 会检查。
 
 发布包的来源：Windows 的两个包在本机构建；Linux x86-64 是在 Ubuntu 22.04 的容器里构建的（只要求 GLIBC 2.34，依赖 WebKitGTK 4.0）；

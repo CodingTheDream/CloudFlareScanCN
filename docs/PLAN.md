@@ -150,13 +150,16 @@ Wails v2 不支持 Android。上游的 apk 是作者另外用 Kotlin 写的原�
   - Java 包名保持 `com.wails.app`（Wails 的 JNI 入口写死了这个名字），应用标识是 `com.codingthedream.cloudflarescancn`；
   - 只打包 `arm64-v8a`；版本号写在 `android/app/build.gradle` 的 `versionName` / `versionCode` 里，发版时要手动改；
   - `targetSdk` 停在 34：Android 15 起对 35 及以上的应用强制全面屏显示，内容会顶到状态栏和导航栏下面，这里没有做适配；
-  - 去掉了定位、相机、生物识别、通知、振动等用不到的权限，只留联网、网络状态和前台服务。
+  - 清单里只声明联网、网络状态和前台服务四个权限（Wails 的桥接代码引用了 androidx.biometric，这个库会自动并入
+    USE_BIOMETRIC、USE_FINGERPRINT 两个普通权限，不会弹窗）。
 - **对模板的一处修改**：模板把 `/wails/` 路径下的请求一律按 `application/json` 返回。官方前端把运行时从 npm 包打进了脚本，不受影响；
   本项目的入口页要加载 `/wails/runtime.js`，而浏览器对 ES 模块脚本严格检查 MIME 类型，按 JSON 返回会被拒绝、页面白屏。
   所以在 `MainActivity.java` 里改成 `.js` 路径按 `application/javascript` 返回。
 - **构建**：在 GitHub Actions 上完成（`release.yml` 的 `android` 任务）：用 NDK 执行
   `go build -buildmode=c-shared -tags production,android` 得到 `libwails.so`（按 16 KB 内存页对齐），再 `gradlew assembleRelease`。
-  没有配置正式签名时用调试证书签名。Maven Central 会按出口 IP 限流，runner 上偶尔收到 429，所以加了依赖缓存和失败重试。
+  签名用的是一把固定的测试密钥：CI 第一次运行时用 `keytool` 生成，之后随 Gradle 缓存保存，通过工程已有的 `ANDROID_KEYSTORE_*` 环境变量交给 Gradle
+  （连续两轮构建验证过，签名保持不变）；本地构建没有设置这些环境变量时用调试证书签名。
+  Maven Central 会按出口 IP 限流，runner 上偶尔收到 429，所以加了依赖缓存和失败重试。
 - **依赖影响**：Wails v3 v3.1.0 要求 Go 1.26，`go.mod` 的版本要求随之从 1.25 提到 1.26；`x/net`、`x/sys`、`x/text`、`x/crypto` 被一并升级。
   升级后桌面版重新构建并做过界面回归（2026-12-19），Linux arm64 和 macOS 的 CI 构建也通过。
 
@@ -241,8 +244,9 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
 - **Android 版没有在真机上验证过**：只做到 CI 构建通过和静态核对（见第 6 节）。界面在手机宽度下的排版、软键盘弹出时设置面板的表现、
   息屏或切到后台后扫描是否被系统暂停，都要真机确认。Wails 官方对 Android 仍标注为实验性。实现方式见 3.8 节。
 - **Android 版需要较新的系统 WebView**：运行时和前端用了可选链等较新的语法，老旧的 WebView 会白屏（入口页会显示「加载失败」或「错误」）。
-- **Android 版的 apk 用调试证书签名**：证书保存在 CI 的 Gradle 缓存里，缓存命中时签名保持不变，新构建可以直接覆盖安装；
-  缓存失效或 Gradle 配置变更后会换证书，那时要先卸载旧版（设置会丢）。正式发布前应该换成固定的正式签名证书。
+- **Android 版的 apk 用测试密钥签名**：CI 生成的测试密钥保存在 Gradle 缓存里，缓存命中时签名保持不变，新构建可以直接覆盖安装；
+  缓存失效（GitHub 的缓存 7 天不访问会被清理）或 Gradle 配置变更后会换密钥，那时要先卸载旧版（设置会丢）。
+  正式发布前应该换成固定的正式签名证书，并由用户保管。
 - **限制范围只对 IPv4 生效**：IPv6 扫描没有邻近优先，也不受这两个设置影响。
 - **缓存只在内存里**：重启程序后首次扫描会重新探测（约 20 秒）。
 - **IPv6 没有做邻近优先**：只享受了新的度量方式。
