@@ -1,2 +1,8 @@
 # 取回的官方前端产物保持字节原样，不做换行符转换
 frontend/dist/** -text
+
+# Go 工具链写出的文件统一使用 LF，防止 Windows 重新检出变成 CRLF 后
+# gofmt 检查失败或 git 状态反复抖动
+*.go text eol=lf
+*.mod text eol=lf
+*.sum text eol=lf
