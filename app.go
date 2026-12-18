@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -15,6 +16,7 @@ import (
 )
 
 type App struct {
+	mu                 sync.Mutex // 保护以下共享状态
 	ctx                context.Context
 	currentScanner     *Scanner
 	currentSpeedTester *SpeedTester
@@ -35,16 +37,21 @@ func (a *App) startup(ctx context.Context) {
 
 // StartScan 增加 v4Sample, v6Sample 参数
 func (a *App) StartScan(version int, port int, maxWorkers int, latencyThreshold int, v4Sample int, v6Sample int) {
+	a.mu.Lock()
 	if a.scanning || a.speedTesting {
+		a.mu.Unlock()
 		a.EmitLog("已有任务正在执行，请先停止")
 		return
 	}
 	a.scanning = true
+	a.mu.Unlock()
 	a.EmitLog(fmt.Sprintf("开始 IPv%d 扫描，端口: %d，并发: %d，延迟上限: %d ms，V4采样: %d，V6采样: %d",
 		version, port, maxWorkers, latencyThreshold, v4Sample, v6Sample))
 
 	scanner := NewScanner(version, port, maxWorkers, latencyThreshold, v4Sample, v6Sample)
+	a.mu.Lock()
 	a.currentScanner = scanner
+	a.mu.Unlock()
 
 	scanner.OnLog = func(msg string) {
 		a.EmitLog(msg)
@@ -58,35 +65,47 @@ func (a *App) StartScan(version int, port int, maxWorkers int, latencyThreshold 
 
 	go func() {
 		results := scanner.Run()
+		a.mu.Lock()
 		a.lastScanResults = results
 		a.scanning = false
 		a.currentScanner = nil
+		a.mu.Unlock()
 		runtime.EventsEmit(a.ctx, "scan-completed", results)
 		a.EmitLog(fmt.Sprintf("扫描完成，共发现 %d 个可用 IP", len(results)))
 	}()
 }
 
 func (a *App) StopScan() {
-	if a.currentScanner != nil {
-		a.currentScanner.Stop()
+	a.mu.Lock()
+	scanner := a.currentScanner
+	a.mu.Unlock()
+	if scanner != nil {
+		scanner.Stop()
 		a.EmitLog("正在停止扫描...")
 	}
 }
 
 func (a *App) StartFullSpeedTest(maxCount int, port int) {
+	a.mu.Lock()
 	if a.speedTesting || a.scanning {
+		a.mu.Unlock()
 		a.EmitLog("请先停止当前任务")
 		return
 	}
 	if len(a.lastScanResults) == 0 {
+		a.mu.Unlock()
 		a.EmitLog("没有可用的 IP，请先进行扫描")
 		return
 	}
 	a.speedTesting = true
+	scanResults := a.lastScanResults
+	a.mu.Unlock()
 	a.EmitLog(fmt.Sprintf("开始完全测速，测速数量: %d，端口: %d", maxCount, port))
 
-	tester := NewSpeedTester(a.lastScanResults, "", maxCount, port)
+	tester := NewSpeedTester(scanResults, "", maxCount, port)
+	a.mu.Lock()
 	a.currentSpeedTester = tester
+	a.mu.Unlock()
 	tester.OnLog = func(msg string) {
 		a.EmitLog(msg)
 	}
@@ -94,8 +113,10 @@ func (a *App) StartFullSpeedTest(maxCount int, port int) {
 		runtime.EventsEmit(a.ctx, "speed-progress", current, total)
 	}
 	tester.OnComplete = func(results []SpeedResult) {
+		a.mu.Lock()
 		a.speedTesting = false
 		a.currentSpeedTester = nil
+		a.mu.Unlock()
 		runtime.EventsEmit(a.ctx, "speed-completed", results)
 		a.EmitLog(fmt.Sprintf("测速完成，成功测速 %d 个 IP", len(results)))
 	}
@@ -104,21 +125,28 @@ func (a *App) StartFullSpeedTest(maxCount int, port int) {
 }
 
 func (a *App) StartRegionSpeedTest(regionCode string, maxCount int, port int) {
+	a.mu.Lock()
 	if a.speedTesting || a.scanning {
+		a.mu.Unlock()
 		a.EmitLog("请先停止当前任务")
 		return
 	}
 	if len(a.lastScanResults) == 0 {
+		a.mu.Unlock()
 		a.EmitLog("没有可用的 IP，请先进行扫描")
 		return
 	}
-	regionCode = strings.ToUpper(regionCode)
 	a.speedTesting = true
+	scanResults := a.lastScanResults
+	a.mu.Unlock()
+	regionCode = strings.ToUpper(regionCode)
 	a.EmitLog(fmt.Sprintf("开始地区测速: %s (%s)，测速数量: %d，端口: %d",
 		regionCode, GetChineseName(regionCode), maxCount, port))
 
-	tester := NewSpeedTester(a.lastScanResults, regionCode, maxCount, port)
+	tester := NewSpeedTester(scanResults, regionCode, maxCount, port)
+	a.mu.Lock()
 	a.currentSpeedTester = tester
+	a.mu.Unlock()
 	tester.OnLog = func(msg string) {
 		a.EmitLog(msg)
 	}
@@ -126,8 +154,10 @@ func (a *App) StartRegionSpeedTest(regionCode string, maxCount int, port int) {
 		runtime.EventsEmit(a.ctx, "speed-progress", current, total)
 	}
 	tester.OnComplete = func(results []SpeedResult) {
+		a.mu.Lock()
 		a.speedTesting = false
 		a.currentSpeedTester = nil
+		a.mu.Unlock()
 		runtime.EventsEmit(a.ctx, "speed-completed", results)
 		a.EmitLog(fmt.Sprintf("地区测速完成，成功测速 %d 个 IP", len(results)))
 	}
@@ -136,8 +166,11 @@ func (a *App) StartRegionSpeedTest(regionCode string, maxCount int, port int) {
 }
 
 func (a *App) StopSpeedTest() {
-	if a.currentSpeedTester != nil {
-		a.currentSpeedTester.Stop()
+	a.mu.Lock()
+	tester := a.currentSpeedTester
+	a.mu.Unlock()
+	if tester != nil {
+		tester.Stop()
 		a.EmitLog("正在停止测速...")
 	}
 }

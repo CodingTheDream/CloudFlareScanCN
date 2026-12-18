@@ -172,3 +172,73 @@ func ipToUint32(ip net.IP) uint32 {
 func uint32ToIP(n uint32) net.IP {
 	return net.IPv4(byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
 }
+
+// blockSplitPrefix 网块划分的前缀长度（/20）
+const blockSplitPrefix = 20
+
+// ipBlock 扫描用的 IPv4 网块（/20 或更小）
+type ipBlock struct {
+	network uint32 // 网络地址
+	prefix  int    // 前缀长度（不小于 blockSplitPrefix）
+}
+
+// splitIPv4Blocks 把 cfIPv4CIDRs 按固定前缀切分成网块列表（纯函数）：
+// 比块粒度更小的网段（如 /22、/24）保持原样，其余切成若干 /20，
+// 顺序与原列表一致。
+func splitIPv4Blocks() []ipBlock {
+	var blocks []ipBlock
+	for _, cidr := range cfIPv4CIDRs {
+		_, ipnet, err := net.ParseCIDR(cidr)
+		if err != nil {
+			continue
+		}
+		ones, bits := ipnet.Mask.Size()
+		if bits != 32 {
+			continue
+		}
+		network := ipToUint32(ipnet.IP)
+		if ones >= blockSplitPrefix {
+			blocks = append(blocks, ipBlock{network: network, prefix: ones})
+			continue
+		}
+		// 切成若干个 /20 网块
+		count := 1 << (blockSplitPrefix - ones)
+		step := uint32(1) << (32 - blockSplitPrefix)
+		for i := 0; i < count; i++ {
+			blocks = append(blocks, ipBlock{network: network + uint32(i)*step, prefix: blockSplitPrefix})
+		}
+	}
+	return blocks
+}
+
+// slash24Count 网块包含的 /24 个数
+func (b ipBlock) slash24Count() int {
+	return 1 << (24 - b.prefix)
+}
+
+// capacity 网块内的可用 IP 容量（不含网络地址与广播地址）
+func (b ipBlock) capacity() int {
+	return 1<<(32-b.prefix) - 2
+}
+
+// randomIPsInBlock 在网块内随机取 count 个互不重复的 IP（纯函数），
+// 不含网络地址与广播地址；count 超过容量时按容量截断。
+func randomIPsInBlock(b ipBlock, count int) []string {
+	// 主机位偏移 1..size-2，先整体打乱再取前 count 个，保证互不重复
+	size := 1 << (32 - b.prefix)
+	offsets := make([]uint32, size-2)
+	for i := range offsets {
+		offsets[i] = uint32(i) + 1
+	}
+	rand.Shuffle(len(offsets), func(i, j int) {
+		offsets[i], offsets[j] = offsets[j], offsets[i]
+	})
+	if count > len(offsets) {
+		count = len(offsets)
+	}
+	ips := make([]string, 0, count)
+	for _, off := range offsets[:count] {
+		ips = append(ips, uint32ToIP(b.network+off).String())
+	}
+	return ips
+}

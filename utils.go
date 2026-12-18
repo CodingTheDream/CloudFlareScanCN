@@ -10,7 +10,7 @@ var airportCodes = map[string]string{
 	"KUL": "吉隆坡", "HKT": "普吉岛",
 	"MNL": "马尼拉", "CEB": "宿务",
 	"HAN": "河内", "SGN": "胡志明市",
-	"JKT": "雅加达", "DPS": "巴厘岛",
+	"JKT": "雅加达", "CGK": "雅加达", "DPS": "巴厘岛",
 	"DEL": "德里", "BOM": "孟买", "MAA": "金奈",
 	"DXB": "迪拜", "AUH": "阿布扎比",
 	"SJC": "圣何塞", "LAX": "洛杉矶", "SFO": "旧金山",

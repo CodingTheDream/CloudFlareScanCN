@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -41,6 +42,15 @@ func NewSpeedTester(allResults []ScanResult, regionCode string, maxCount, port i
 		Port:       port,
 		Running:    true,
 	}
+}
+
+// isTLSPort 判断端口是否支持 HTTPS（Cloudflare 支持 TLS 的端口集合）
+func isTLSPort(port int) bool {
+	switch port {
+	case 443, 2053, 2083, 2087, 2096, 8443:
+		return true
+	}
+	return false
 }
 
 // Stop 停止测速
@@ -130,13 +140,10 @@ func (st *SpeedTester) downloadSpeedSocket(ip string, port int, timeoutSec int) 
 	var err error
 
 	// 建立连接（支持 IPv6）
-	addr := fmt.Sprintf("%s:%d", ip, port)
-	if strings.Contains(ip, ":") {
-		addr = fmt.Sprintf("[%s]:%d", ip, port)
-	}
+	addr := net.JoinHostPort(ip, strconv.Itoa(port))
 
-	// 尝试 TLS 或普通 TCP
-	for _, useTLS := range []bool{port == 443 || port == 8443 || port == 2096, false} {
+	// 尝试 TLS 或普通 TCP（TLS 失败后再试明文）
+	for _, useTLS := range []bool{isTLSPort(port), false} {
 		if useTLS {
 			dialer := &net.Dialer{Timeout: 3 * time.Second}
 			conn, err = tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
