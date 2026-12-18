@@ -13,7 +13,7 @@ var airportCodes = map[string]string{
 	"JKT": "雅加达", "CGK": "雅加达", "DPS": "巴厘岛",
 	"DEL": "德里", "BOM": "孟买", "MAA": "金奈",
 	"DXB": "迪拜", "AUH": "阿布扎比",
-	"SJC": "圣何塞", "LAX": "洛杉矶", "SFO": "旧金山",
+	"SJC": "圣何塞", "LAX": "洛杉矶", "SFO": "旧金山", "SAN": "圣迭戈",
 	"SEA": "西雅图", "PDX": "波特兰",
 	"LAS": "拉斯维加斯", "PHX": "菲尼克斯",
 	"DEN": "丹佛", "DFW": "达拉斯", "IAH": "休斯顿",

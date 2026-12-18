@@ -22,13 +22,25 @@
 
 ## 本 fork 的修改
 
-均为字节级替换，不涉及逻辑变化：
+品牌信息（三处文字，字节级替换，不涉及逻辑）：
 
 | 位置 | 原内容 | 现内容 |
 |---|---|---|
 | `index-814ff2ac.js` 页首链接 | `https://github.com/xiaolin-007/CloudFlareScan`，文字「小琳解说 ⭐ GitHub」 | `https://github.com/CodingTheDream/CloudFlareScanCN`，文字「CodingTheDream ⭐ GitHub」 |
 | `index-814ff2ac.js` 页首标题 | `CloudFlare` + ` Scan` | 追加一个上标小字号的 `CN` |
 | `index.html` | `<title>CloudFlare Scan</title>` | `<title>CloudFlare Scan CN</title>` |
+
+功能（V5.0.2 起）：设置面板增加「只扫描这些机房」和「只扫前几个邻近机房」两个输入项。改动都在设置组件内部，共五处替换加一条样式规则：
+
+| 位置 | 修改 |
+|---|---|
+| 设置默认值 | 增加 `targetColos: ""`、`nearbyTopN: 0` |
+| 保存设置 | 机房名单去掉首尾空白；「前 N 个」留空或不是数字时按 0 |
+| 调用后端 | `StartScan` 的包装函数和调用处多传两个参数 `N.targetColos`、`N.nearbyTopN` |
+| 设置面板 | 在「导出格式」一行之后插入两行：名单用文本框，「前 N 个」用带 `number` 修饰的输入框，写法与现有的「线程」等输入框一致 |
+| 样式 | `index-e8c385c6.css` 末尾追加 `.settings-input-wide`，让名单输入框占满整行 |
+
+老用户保存在浏览器里的设置没有这两个键，读取时会沿用上面的默认值，行为与之前相同。
 
 ## 修改方法
 

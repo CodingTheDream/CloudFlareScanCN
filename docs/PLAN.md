@@ -6,7 +6,7 @@
 
 - 本仓库是 [CodingTheDream/CloudFlareScanCN](https://github.com/CodingTheDream/CloudFlareScanCN)，fork 自
   [xiaolin-007/CloudFlareScan](https://github.com/xiaolin-007/CloudFlareScan)（MIT 协议）。
-- 目标：做**面向中国大陆用户**的 Cloudflare 优选 IP 体验。只改 Go/Wails 桌面版（V5.0）的后端；前端界面除品牌文字外保持原样；Python 版不动。
+- 目标：做**面向中国大陆用户**的 Cloudflare 优选 IP 体验。只改 Go/Wails 桌面版（V5.0）的后端；前端界面除品牌文字和设置面板里新增的两个输入项（3.6 节）外保持原样；Python 版不动。
 - 现状问题：
   1. 仓库缺少前端源码，`go build` 直接失败（`main.go` 的 `//go:embed all:frontend/dist` 找不到文件）。
   2. 扫描对所有网段**平均取样**（把网段拆成约 6000 个 /24，每个取相同数量的随机 IP），
@@ -70,15 +70,31 @@
 ### 3.4 不做的事
 
 - 不放开扫描/测速数量上限——上游作者在 issue #20 说明 Cloudflare 对频繁扫描会封控来源 IP。
-- 不修改前端的逻辑，界面布局保持原样。
+- 除设置面板新增的两个输入项（3.6 节）外，不修改前端的逻辑，界面布局保持原样。
 - 不动 Python 版。
 
 ### 3.5 fork 的品牌信息
 
-- 窗口标题为 `CloudFlare Scan CN - V5.0.1`。`wails.json` 里的名称、作者、公司、产品名与版权改为本 fork 的信息，版权一行同时保留上游作者署名。CN 版基于上游 V5.0，版本号从 5.0.1 开始。
-- 前端产物只改了三处文字：页首链接指向本 fork（`CodingTheDream ⭐ GitHub`），页首标题加一个 `CN` 上标，页面标题改为 `CloudFlare Scan CN`。
+- 窗口标题带版本号，当前为 `CloudFlare Scan CN - V5.0.2`。`wails.json` 里的名称、作者、公司、产品名与版权改为本 fork 的信息，版权一行同时保留上游作者署名。CN 版基于上游 V5.0，版本号从 5.0.1 开始。
+- 前端产物里与品牌有关的修改只有三处文字：页首链接指向本 fork（`CodingTheDream ⭐ GitHub`），页首标题加一个 `CN` 上标，页面标题改为 `CloudFlare Scan CN`。（设置面板新增的输入项见 3.6 节。）
 - 应用图标换成中性的「CN」图标（`build/appicon.png`，可用 `build/make-icon.ps1` 重新绘制；`build/windows/icon.ico` 由 `wails build` 从它自动生成），不再使用上游作者的个人标志。
 - 保持不变的：`LICENSE`（上游版权声明，MIT 协议要求保留）、文档里「fork 自上游」的出处说明、`CloudFlareScan.py`（上游的旧版脚本，原样保留，本 fork 不维护）。
+
+### 3.6 按机房限制扫描范围（V5.0.2）
+
+默认的邻近优先扫描除了十来个邻近网块，还会对其余一百多个可达网块做基础采样，这部分占了大约三分之二的测量量；而用户通常只关心东京、新加坡等少数机房。
+
+1. **界面**：设置面板底部增加两行。「只扫描这些机房」是文本框，填三字机房码，逗号分隔（中英文逗号、分号、空白都可以）；
+   「只扫前几个邻近机房（0=全部）」是数字框。前端是在压缩产物上打的补丁，明细见 `frontend/README.md`，定位锚点见附录。
+2. **优先级**：名单非空时按名单（可以填任意机房码，例如 `LAX`）；名单为空且数字大于 0 时，从探测到的邻近机房里按中位延迟取前 N 个；
+   都为空时不限制，行为与 V5.0.1 完全相同。
+3. **限定模式下的扫描计划**：探测阶段不变（仍然探测全部网块，缓存里存的是原始探测结果，与设置无关，改设置不用重新探测）；
+   探测样本落在选中机房的网块成为目标网块，按邻近网块的规则密集采样；其余可达网块（包括落在别的邻近机房的）全部跳过，
+   没有普通网块，也不做兜底的全量随机采样。
+4. **日志**：开始扫描前说明按设置只扫哪些机房（前 N 个模式先列出邻近机房的延迟排名）；计划为空时如实写「没有落到 … 的可达网块, 本次不扫描」；
+   扫描结束只汇总选中机房的结果。
+5. **作用范围**：只影响 IPv4 扫描。IPv6 扫描沿用原方式，设置了限制时在日志里提示一句。
+6. **后端接口**：`StartScan` 增加最后两个参数 `targetColos string, nearbyTopN int`；`NewScanner` 的签名不变，新增的 `TargetColos`、`NearbyTopN` 是 `Scanner` 的可选字段。
 
 ## 4. 实测对比
 
@@ -99,6 +115,17 @@
 - **界面端到端**：用 `wails build` 产出的 exe，通过 Windows 界面自动化点击「IPv4 扫描」，
   探测 21.4 秒，跳过 212 个不可达网块，扫描 4632 个 IP，找到 3078 个可用 IP（新加坡 1275 个、东京 120 个），结果中没有「未知地区」。
 
+V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面自动化操作正式构建的 exe）：
+
+| 设置 | 测量的 IP 数 | 耗时 | 结果 |
+|---|---|---|---|
+| 两项留空（不限制） | 4524 | 36 秒 | 3126 个（新加坡 1253、东京 136） |
+| 名单 `NRT,SIN` | 2042 | 16 秒 | 1468 个：新加坡 1273、东京 138，另有 57 个落在圣何塞、洛杉矶、圣迭戈 |
+| 只填 2（前两个邻近机房） | 2042 | 15 秒 | 1463 个（新加坡 1276、东京 122） |
+| 名单 `hkg, mfm`（这条线路上没有） | 0 | 约 1 秒 | 0 个，提示没有落到这些机房的可达网块，没有兜底 |
+
+耗时不含首次扫描约 21 秒的线路探测（四次扫描都在探测缓存 10 分钟的有效期内）。
+
 ## 5. 步骤与状态
 
 | # | 步骤 | 状态 |
@@ -110,22 +137,29 @@
 | 5 | 本机实测并与原版对比 | 已完成 |
 | 6 | `wails build` 正式构建与界面端到端验证，更新 README 与本文档 | 已完成 |
 | 7 | fork 收尾：替换品牌信息（界面、窗口标题、图标、文件属性），重写 README，更新前端说明 | 已完成（新构建已截图验证） |
-| 8 | 提交、推送到 fork | 已完成（2026-12-18，四笔提交已合并到 `main` 并推送） |
+| 8 | 提交、推送到 fork | 已完成（2026-12-18，四笔提交已合并到 `main` 并推送，并发布了 GitHub Release V5.0.1） |
+| 9 | 按机房限制扫描范围：设置面板两个输入项、后端限定模式、测试与界面验证 | 已完成（2026-12-18） |
+| 10 | 发布 V5.0.2：提交、推送、GitHub Release | 已完成（2026-12-18） |
 
 ## 6. 验证方式
 
 - `go vet ./...`、`gofmt -l .`、`go test ./...` 全部通过。
 - 单元测试（不访问外部网络）：`TestParseColoFromBody`、`TestMeasureIP`、`TestIsTLSPort`、`TestSplitIPv4Blocks`、
-  `TestClassifyBlock`、`TestBuildScanPlan`、`TestProbeCache`、`TestStopBeforeRun`、`TestIsNearbyColo`。
+  `TestClassifyBlock`、`TestBuildScanPlan`、`TestProbeCache`、`TestStopBeforeRun`、`TestIsNearbyColo`、
+  `TestParseColoList`、`TestResolveScanScope`、`TestPlanIPsOrFallback`（分类与计划两个测试各含限定模式的子用例）。
 - 实测用例 `TestLiveIPv4Scan` 默认跳过，设置 `CFSCAN_LIVE=1` 后在真实线路上跑一次完整扫描并打印日志，
   供人工查看：`CFSCAN_LIVE=1 go test -count=1 -run TestLiveIPv4Scan -v .`。
 - 构建与界面验证：`wails build` 后运行 `build/bin/CloudFlareScanCN.exe`。
+- 设置面板的界面验证：正式构建不开放 WebView2 调试端口，改用 Windows 界面自动化（`UIAutomationClient`）操作真实窗口——
+  打开设置、填入两个输入项、保存后重新打开核对是否持久化，再分别以「名单」「前 N 个」「两项留空」「名单不命中」四种设置各跑一次 IPv4 扫描并核对日志。
 
 ## 7. 已知事项与后续可选项
 
 - **竞态检测未运行**：`go test -race` 需要 C 编译器，本机未启用 cgo。并发部分经过独立代码审查，但没有用检测器实跑。
 - **探测阶段进度条**：进度按阶段各自计数，探测结束、开始正式扫描时进度条会从 0 重新计。
-- **邻近机房集合是固定的**：写在 `probe.go` 的 `nearbyColos` 里，界面上不能调整。
+- **邻近机房集合是固定的**：写在 `probe.go` 的 `nearbyColos` 里（21 个）。「只扫前几个」从这个集合里选；要扫集合之外的机房（例如洛杉矶），用名单方式。
+- **限定模式按网块取 IP**：一个 /20 网块里少量 IP 会落到别的机房（实测名单 `NRT,SIN` 时约 4% 落到美西），这些 IP 会正常出现在结果里。
+- **限制范围只对 IPv4 生效**：IPv6 扫描没有邻近优先，也不受这两个设置影响。
 - **缓存只在内存里**：重启程序后首次扫描会重新探测（约 20 秒）。
 - **IPv6 没有做邻近优先**：只享受了新的度量方式。
 - **测速部分基本未改**：地区测速与完全测速的逻辑保持原样，只修了 TLS 端口判断。
@@ -135,13 +169,13 @@
 
 ## 附录：前端与后端的调用契约
 
-前端产物：`frontend/dist/assets/index-814ff2ac.js`（Vue 3 + Vite 打包，单行，约 80KB；运行时占前约 66K 字符，应用组件在其后）。本仓库的副本只比官方产物多了 3.5 节列出的三处文字修改，下面的锚点均不受影响。
+前端产物：`frontend/dist/assets/index-814ff2ac.js`（Vue 3 + Vite 打包，单行，约 80KB；运行时占前约 66K 字符，应用组件在其后）。本仓库的副本相对官方产物的修改见 3.5 节、3.6 节和 `frontend/README.md`；下面的锚点都仍然唯一。
 
-**调用的后端方法**（均为 `app.go` 中 `App` 的导出方法，本次全部保持签名不变）：
+**调用的后端方法**（均为 `app.go` 中 `App` 的导出方法；V5.0.2 起 `StartScan` 多了最后两个参数，其余签名不变）：
 
 | 方法 | 前端传入的实参 |
 |---|---|
-| `StartScan(version, port, maxWorkers, latencyThreshold, v4Sample, v6Sample)` | `4` 或 `6`；端口下拉框（默认 443）；线程默认 150；延迟上限默认 220；V4 采样默认 1；V6 采样默认 100。设置持久化在 localStorage 的 `cf-scanner-settings` |
+| `StartScan(version, port, maxWorkers, latencyThreshold, v4Sample, v6Sample, targetColos, nearbyTopN)` | `4` 或 `6`；端口下拉框（默认 443）；线程默认 150；延迟上限默认 220；V4 采样默认 1；V6 采样默认 100；机房名单（默认空字符串）；前 N 个（默认 0）。设置持久化在 localStorage 的 `cf-scanner-settings` |
 | `StartRegionSpeedTest(regionCode, maxCount, port)` | 地区码（去空格并转大写）；测速数量（默认 10，界面限制 1–50）；端口 |
 | `StartFullSpeedTest(maxCount, port)` | 测速数量；端口 |
 | `ExportResults(results, mode)` | 测速结果数组；`"csv"` 或 `"cm"` |
@@ -165,3 +199,7 @@
 | 「地区测速」的调用处 | `Ll(A,D,f.value)` |
 | 日志里的地区统计 | `地区统计（共 $` |
 | 新增按钮的插入位置（第二行按钮开头） | `w("div",Xl,[w("button"` |
+| 设置默认值 | `T={maxWorkers:150,latencyThreshold:220` |
+| 保存设置时的写回 | `E.targetColos=` |
+| 调用后端方法的包装函数 | `function Vl(e,t,s,n,i,o,r,a)` |
+| 设置面板的页脚（新增设置行插在它之前） | `,w("div",Uc,` |

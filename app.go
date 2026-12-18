@@ -35,8 +35,8 @@ func (a *App) startup(ctx context.Context) {
 	a.speedTesting = false
 }
 
-// StartScan 增加 v4Sample, v6Sample 参数
-func (a *App) StartScan(version int, port int, maxWorkers int, latencyThreshold int, v4Sample int, v6Sample int) {
+// StartScan 增加 v4Sample, v6Sample, targetColos, nearbyTopN 参数
+func (a *App) StartScan(version int, port int, maxWorkers int, latencyThreshold int, v4Sample int, v6Sample int, targetColos string, nearbyTopN int) {
 	a.mu.Lock()
 	if a.scanning || a.speedTesting {
 		a.mu.Unlock()
@@ -49,6 +49,8 @@ func (a *App) StartScan(version int, port int, maxWorkers int, latencyThreshold 
 		version, port, maxWorkers, latencyThreshold, v4Sample, v6Sample))
 
 	scanner := NewScanner(version, port, maxWorkers, latencyThreshold, v4Sample, v6Sample)
+	scanner.TargetColos = parseColoList(targetColos)
+	scanner.NearbyTopN = nearbyTopN
 	a.mu.Lock()
 	a.currentScanner = scanner
 	a.mu.Unlock()

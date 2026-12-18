@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // nearbyColos 邻近机房集合：对中国大陆线路较友好的亚太机房（IATA 码）
@@ -40,6 +41,25 @@ func isNearbyColo(colo string) bool {
 	return nearbyColos[colo]
 }
 
+// parseColoList 解析用户输入的机房名单：按逗号（中英文）、分号（中英文）与空白切分，
+// 去空白、转大写、去空串，去重并保持首次出现顺序。不校验是否为邻近机房。
+func parseColoList(s string) []string {
+	fields := strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；' || unicode.IsSpace(r)
+	})
+	seen := make(map[string]bool, len(fields))
+	var colos []string
+	for _, field := range fields {
+		colo := strings.ToUpper(strings.TrimSpace(field))
+		if colo == "" || seen[colo] {
+			continue
+		}
+		seen[colo] = true
+		colos = append(colos, colo)
+	}
+	return colos
+}
+
 // probeIPsPerBlock 每个网块的探测 IP 数
 const probeIPsPerBlock = 3
 
@@ -69,14 +89,91 @@ type lineProbe struct {
 
 // 网块分类
 const (
-	blockClassSkip   = 0 // 可达数为 0，跳过
-	blockClassNearby = 1 // 命中邻近机房
-	blockClassNormal = 2 // 可达但未命中邻近机房
+	blockClassSkip   = 0 // 跳过：可达数为 0；限定模式下还包括未落在选中机房的可达网块
+	blockClassNearby = 1 // 命中邻近机房（限定模式下表示目标网块）
+	blockClassNormal = 2 // 可达但未命中邻近机房（仅未限定模式）
 )
 
-// classifyBlock 按探测统计分类网块
-func classifyBlock(bp blockProbe) int {
+// scanScope 扫描范围：restricted 表示限定模式（只扫 colos 内的机房），否则未限定
+type scanScope struct {
+	restricted bool
+	colos      map[string]bool
+}
+
+// coloStat 邻近机房的探测统计
+type coloStat struct {
+	colo   string  // 机房码
+	median float64 // 全部延迟样本的中位数（毫秒）
+	blocks int     // 命中的网块数
+}
+
+// rankedNearbyColos 汇总探测结果里的邻近机房并排序（纯函数）：
+// 按全部延迟样本的中位数从小到大，中位数相同则命中的网块数多的在前，再按机房码升序。
+func rankedNearbyColos(probe *lineProbe) []coloStat {
+	samples := map[string][]float64{}
+	blocks := map[string]int{}
+	for _, bp := range probe.blocks {
+		for colo, s := range bp.coloSamples {
+			if !isNearbyColo(colo) {
+				continue
+			}
+			samples[colo] = append(samples[colo], s...)
+			blocks[colo]++
+		}
+	}
+	stats := make([]coloStat, 0, len(samples))
+	for colo, s := range samples {
+		stats = append(stats, coloStat{colo: colo, median: median(s), blocks: blocks[colo]})
+	}
+	sort.Slice(stats, func(i, j int) bool {
+		if stats[i].median != stats[j].median {
+			return stats[i].median < stats[j].median
+		}
+		if stats[i].blocks != stats[j].blocks {
+			return stats[i].blocks > stats[j].blocks
+		}
+		return stats[i].colo < stats[j].colo
+	})
+	return stats
+}
+
+// resolveScanScope 计算本次扫描的范围（纯函数）：文本名单优先，其次按中位延迟取
+// 探测到的邻近机房中前 topN 个，都为空则不限定；probe 为 nil 按未限定处理。
+func resolveScanScope(probe *lineProbe, target []string, topN int) scanScope {
+	if len(target) > 0 {
+		colos := make(map[string]bool, len(target))
+		for _, colo := range target {
+			colos[colo] = true
+		}
+		return scanScope{restricted: true, colos: colos}
+	}
+	if topN > 0 && probe != nil {
+		ranked := rankedNearbyColos(probe)
+		if topN < len(ranked) {
+			ranked = ranked[:topN]
+		}
+		colos := make(map[string]bool, len(ranked))
+		for _, st := range ranked {
+			colos[st.colo] = true
+		}
+		return scanScope{restricted: true, colos: colos}
+	}
+	return scanScope{}
+}
+
+// classifyBlock 按探测统计与扫描范围分类网块：
+// 不可达一律跳过；限定模式下探测样本出现任一选中机房的是目标网块，其余可达网块跳过；
+// 未限定模式按命中邻近机房与否分为邻近/普通。
+func classifyBlock(bp blockProbe, scope scanScope) int {
 	if bp.reachable == 0 {
+		return blockClassSkip
+	}
+	if scope.restricted {
+		for colo := range bp.coloSamples {
+			if scope.colos[colo] {
+				return blockClassNearby // 目标网块
+			}
+		}
 		return blockClassSkip
 	}
 	if bp.nearbyHits >= 1 {
@@ -104,19 +201,19 @@ type planBlock struct {
 	nearby bool    // 是否邻近网块
 }
 
-// buildScanPlan 依据探测结果与采样参数生成扫描计划（纯函数）：
-// 邻近网块取 max(128, 8×v4Sample×/24数) 且不超过网块容量，其中容量不超过一个 /24 的小网块全量扫描，
-// 普通网块取 v4Sample×/24数；
+// buildScanPlan 依据探测结果、采样参数与扫描范围生成扫描计划（纯函数）：
+// 邻近网块（限定模式下即目标网块）取 max(128, 8×v4Sample×/24数) 且不超过网块容量，
+// 其中容量不超过一个 /24 的小网块全量扫描，普通网块取 v4Sample×/24数（限定模式没有普通网块）；
 // 邻近总量不超过 nearbyIPCap，超出时按比例缩减且每个网块至少保留 1 个；
 // 邻近网块排在前面，同类内部打乱顺序。
-func buildScanPlan(blocks []ipBlock, probe *lineProbe, v4Sample int) []planBlock {
+func buildScanPlan(blocks []ipBlock, probe *lineProbe, v4Sample int, scope scanScope) []planBlock {
 	if v4Sample < 1 {
 		v4Sample = 1
 	}
 	var nearbyList, normalList []planBlock
 	nearbyTotal := 0
 	for i, block := range blocks {
-		switch classifyBlock(probe.blocks[i]) {
+		switch classifyBlock(probe.blocks[i], scope) {
 		case blockClassSkip:
 			continue // 跳过的网块不生成任何 IP
 		case blockClassNearby:
@@ -160,6 +257,19 @@ func planIPs(plan []planBlock) []string {
 		ips = append(ips, randomIPsInBlock(pb.block, pb.count)...)
 	}
 	return ips
+}
+
+// planIPsOrFallback 依据扫描计划生成待测 IP 列表（含空计划兜底判定）：
+// 计划非空按计划生成；计划为空时仅未限定模式退回全量随机采样兜底，
+// 限定模式没有目标网块时不做兜底，返回空列表（本次不扫描）。
+func planIPsOrFallback(plan []planBlock, scope scanScope, sample int) []string {
+	if len(plan) == 0 {
+		if scope.restricted {
+			return nil
+		}
+		return generateIPv4List(sample)
+	}
+	return planIPs(plan)
 }
 
 // cachedProbe 取端口对应的探测缓存，未命中或已过期返回 nil
@@ -277,8 +387,62 @@ func (s *Scanner) logProbeSummary(probe *lineProbe, elapsed time.Duration) {
 	}
 }
 
-// logPlan 输出扫描计划
-func (s *Scanner) logPlan(plan []planBlock) {
+// formatColoNames 机房列表输出为 "码 (中文名)" 格式，逗号分隔
+func formatColoNames(colos []string) string {
+	parts := make([]string, 0, len(colos))
+	for _, colo := range colos {
+		parts = append(parts, fmt.Sprintf("%s (%s)", colo, GetChineseName(colo)))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// logScanScope 限定模式在扫描前输出范围说明日志（调用方已保证 scope.restricted）
+func (s *Scanner) logScanScope(probe *lineProbe, scope scanScope) {
+	if len(s.TargetColos) > 0 {
+		// 文本名单模式：按用户填写的机房扫描
+		s.log(fmt.Sprintf("按设置只扫描: %s，其余机房跳过", formatColoNames(s.TargetColos)))
+		return
+	}
+	// 前 N 个模式：先列出探测到的邻近机房延迟排名，再说明取前几个
+	ranked := rankedNearbyColos(probe)
+	if len(ranked) == 0 {
+		s.log("没有探测到邻近机房")
+		return
+	}
+	parts := make([]string, 0, len(ranked))
+	for _, st := range ranked {
+		parts = append(parts, fmt.Sprintf("%s (%s) %.0f ms, %d 个网块",
+			st.colo, GetChineseName(st.colo), st.median, st.blocks))
+	}
+	s.log("邻近机房延迟排名: " + strings.Join(parts, "; "))
+	n := s.NearbyTopN
+	if n > len(ranked) {
+		n = len(ranked)
+	}
+	selected := make([]string, 0, n)
+	for _, st := range ranked[:n] {
+		selected = append(selected, st.colo)
+	}
+	s.log(fmt.Sprintf("按设置取前 %d 个: %s，其余机房跳过", n, strings.Join(selected, ", ")))
+}
+
+// orderedScopeColos 限定模式选中的机房列表（按名单顺序或延迟排名顺序），用于日志输出
+func (s *Scanner) orderedScopeColos(probe *lineProbe, scope scanScope) []string {
+	if len(s.TargetColos) > 0 {
+		return s.TargetColos
+	}
+	var ordered []string
+	for _, st := range rankedNearbyColos(probe) {
+		if scope.colos[st.colo] {
+			ordered = append(ordered, st.colo)
+		}
+	}
+	return ordered
+}
+
+// logPlan 输出扫描计划：限定模式下只有目标网块，并写明按设置跳过的其他可达网块数；
+// 未限定模式按邻近/普通网块输出，与原有措辞一致。
+func (s *Scanner) logPlan(plan []planBlock, scope scanScope, probe *lineProbe) {
 	nearbyBlocks, nearbyIPs, normalBlocks, normalIPs := 0, 0, 0, 0
 	for _, pb := range plan {
 		if pb.nearby {
@@ -289,16 +453,32 @@ func (s *Scanner) logPlan(plan []planBlock) {
 			normalIPs += pb.count
 		}
 	}
+	if scope.restricted {
+		skipped := 0
+		for _, bp := range probe.blocks {
+			if bp.reachable > 0 && classifyBlock(bp, scope) == blockClassSkip {
+				skipped++
+			}
+		}
+		s.log(fmt.Sprintf("扫描计划: 目标网块 %d 个 → %d 个 IP；按设置跳过其他可达网块 %d 个",
+			nearbyBlocks, nearbyIPs, skipped))
+		return
+	}
 	s.log(fmt.Sprintf("扫描计划: 邻近网块 %d 个 → %d 个 IP; 普通网块 %d 个 → %d 个 IP",
 		nearbyBlocks, nearbyIPs, normalBlocks, normalIPs))
 }
 
-// logNearbyResults 扫描结束后按数量降序输出各邻近机房的结果数与中位延迟
-func (s *Scanner) logNearbyResults(results []ScanResult) {
+// logNearbyResults 扫描结束后按结果数降序输出各机房的结果数与中位延迟：
+// 限定模式只汇总选中机房，未限定模式只汇总邻近机房。
+func (s *Scanner) logNearbyResults(results []ScanResult, scope scanScope) {
 	resultCount := map[string]int{}
 	resultSamples := map[string][]float64{}
 	for _, r := range results {
-		if !isNearbyColo(r.IataCode) {
+		if scope.restricted {
+			if !scope.colos[r.IataCode] {
+				continue
+			}
+		} else if !isNearbyColo(r.IataCode) {
 			continue
 		}
 		resultCount[r.IataCode]++

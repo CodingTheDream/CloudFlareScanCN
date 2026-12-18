@@ -23,9 +23,15 @@ type Scanner struct {
 	LatencyThreshold int
 	V4Sample         int
 	V6Sample         int
-	OnLog            func(msg string)
-	OnProgress       func(current, total, found int, speed float64)
-	OnResult         func(result ScanResult)
+
+	// TargetColos 只扫描这些机房（IATA 码）；为空表示不按名单限制
+	TargetColos []string
+	// NearbyTopN TargetColos 为空且大于 0 时，只扫探测到的邻近机房中延迟最低的前 N 个
+	NearbyTopN int
+
+	OnLog      func(msg string)
+	OnProgress func(current, total, found int, speed float64)
+	OnResult   func(result ScanResult)
 
 	// context 与取消函数在构造时就创建：扫描开始前调用 Stop() 也不会被吞掉
 	ctx    context.Context
@@ -67,10 +73,14 @@ func (s *Scanner) Run() []ScanResult {
 	results := make([]ScanResult, 0)
 	found := 0
 
+	var scope scanScope
 	if s.Version == 4 {
 		// IPv4 两阶段：先线路探测（或读缓存），再按扫描计划执行
-		s.runIPv4(ctx, &results, &found)
+		scope = s.runIPv4(ctx, &results, &found)
 	} else {
+		if len(s.TargetColos) > 0 || s.NearbyTopN > 0 {
+			s.log("IPv6 扫描暂不支持只扫指定机房, 按原方式扫描")
+		}
 		// IPv6 保持原有单阶段流程
 		s.log(fmt.Sprintf("正在从Cloudflare IPv%d IP段生成随机IP... (端口: %d)", s.Version, s.Port))
 		ips := generateIPv6List(s.V6Sample)
@@ -85,13 +95,14 @@ func (s *Scanner) Run() []ScanResult {
 
 	s.log(fmt.Sprintf("扫描结束，共发现 %d 个可用IP", len(results)))
 	if s.Version == 4 {
-		s.logNearbyResults(results)
+		s.logNearbyResults(results, scope)
 	}
 	return results
 }
 
-// runIPv4 IPv4 两阶段扫描：先线路探测（或读缓存），再按扫描计划执行
-func (s *Scanner) runIPv4(ctx context.Context, results *[]ScanResult, found *int) {
+// runIPv4 IPv4 两阶段扫描：先线路探测（或读缓存），再按扫描计划执行，
+// 返回本次扫描采用的扫描范围（限定范围在取出探测结果之后再计算，改设置无需重新探测）
+func (s *Scanner) runIPv4(ctx context.Context, results *[]ScanResult, found *int) scanScope {
 	sample := s.V4Sample
 	if sample < 1 {
 		sample = 1 // v4Sample ≤ 0 按 1 处理
@@ -106,23 +117,32 @@ func (s *Scanner) runIPv4(ctx context.Context, results *[]ScanResult, found *int
 	} else {
 		probe = s.runLineProbe(ctx, blocks)
 		if ctx.Err() != nil {
-			return // 探测阶段被停止：不再生成扫描计划
+			return scanScope{} // 探测阶段被停止：不再生成扫描计划
 		}
 	}
 
 	// 阶段二：按扫描计划生成 IP 并度量
-	plan := buildScanPlan(blocks, probe, sample)
-	var ips []string
-	if len(plan) == 0 {
-		// 兜底：没有任何可达网块时退回原来的全量随机采样
-		s.log("没有可达网块, 退回全量随机采样模式")
-		ips = generateIPv4List(sample)
-	} else {
-		s.logPlan(plan)
-		ips = planIPs(plan)
+	scope := resolveScanScope(probe, s.TargetColos, s.NearbyTopN)
+	if scope.restricted {
+		s.logScanScope(probe, scope)
 	}
+	plan := buildScanPlan(blocks, probe, sample, scope)
+	if len(plan) == 0 {
+		if scope.restricted {
+			// 限定模式没有目标网块：不做兜底的全量随机采样，直接结束
+			if len(scope.colos) > 0 {
+				s.log(fmt.Sprintf("没有落到 %s 的可达网块, 本次不扫描",
+					formatColoNames(s.orderedScopeColos(probe, scope))))
+			}
+			return scope
+		}
+		// 兜底：没有任何可达网块时退回原来的全量随机采样（仅未限定模式）
+		s.log("没有可达网块, 退回全量随机采样模式")
+	}
+	ips := planIPsOrFallback(plan, scope, sample)
 	s.log(fmt.Sprintf("开始延迟测试 %d 个IPv4 IP...", len(ips)))
 	s.runMeasurePool(ctx, ips, len(ips), found, s.handleScanResult(results, found))
+	return scope
 }
 
 // runMeasurePool 固定 worker 池（探测与扫描两阶段共用）：

@@ -3,6 +3,7 @@ package main
 import (
 	"net"
 	"os"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -111,26 +112,165 @@ func TestSplitIPv4Blocks(t *testing.T) {
 	}
 }
 
-// TestClassifyBlock 网块分类：跳过 / 邻近 / 普通
+// TestClassifyBlock 网块分类：跳过 / 邻近 / 普通；限定模式下只分目标与跳过
 func TestClassifyBlock(t *testing.T) {
+	unrestricted := scanScope{}
+	restrictedSIN := scanScope{restricted: true, colos: map[string]bool{"SIN": true}}
 	tests := []struct {
-		name string
-		bp   blockProbe
-		want int
+		name  string
+		bp    blockProbe
+		scope scanScope
+		want  int
 	}{
-		{"全不可达跳过", blockProbe{probes: 3}, blockClassSkip},
+		{"全不可达跳过", blockProbe{probes: 3}, unrestricted, blockClassSkip},
 		{"命中邻近机房为邻近", blockProbe{probes: 3, reachable: 2, nearbyHits: 1,
-			coloSamples: map[string][]float64{"SIN": {68}}}, blockClassNearby},
+			coloSamples: map[string][]float64{"SIN": {68}}}, unrestricted, blockClassNearby},
 		{"可达但无邻近为普通", blockProbe{probes: 3, reachable: 3,
-			coloSamples: map[string][]float64{"SJC": {150, 151, 152}}}, blockClassNormal},
+			coloSamples: map[string][]float64{"SJC": {150, 151, 152}}}, unrestricted, blockClassNormal},
+		{"限定模式落在选中机房为目标", blockProbe{probes: 3, reachable: 2,
+			coloSamples: map[string][]float64{"SIN": {68}}}, restrictedSIN, blockClassNearby},
+		{"限定模式落在其他邻近机房跳过", blockProbe{probes: 3, reachable: 2, nearbyHits: 1,
+			coloSamples: map[string][]float64{"NRT": {70}}}, restrictedSIN, blockClassSkip},
+		{"限定模式不可达跳过", blockProbe{probes: 3}, restrictedSIN, blockClassSkip},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := classifyBlock(tt.bp); got != tt.want {
-				t.Errorf("classifyBlock(%+v) = %d, 期望 %d", tt.bp, got, tt.want)
+			if got := classifyBlock(tt.bp, tt.scope); got != tt.want {
+				t.Errorf("classifyBlock(%+v, %+v) = %d, 期望 %d", tt.bp, tt.scope, got, tt.want)
 			}
 		})
 	}
+}
+
+// makeColoProbe 构造逐网块的机房采样探测结果（不访问网络）：每个元素是网块 → 机房码 → 延迟样本
+func makeColoProbe(spec []map[string][]float64) *lineProbe {
+	probe := &lineProbe{blocks: make([]blockProbe, len(spec))}
+	for i, samples := range spec {
+		bp := &probe.blocks[i]
+		bp.probes = 3
+		bp.reachable = 1
+		bp.coloSamples = samples
+		for colo := range samples {
+			if isNearbyColo(colo) {
+				bp.nearbyHits++
+			}
+		}
+	}
+	return probe
+}
+
+// TestParseColoList 机房名单解析：中英文逗号/分号/空白混排、大小写、去重、空白输入返回空
+func TestParseColoList(t *testing.T) {
+	tests := []struct {
+		in   string
+		want []string
+	}{
+		{"", nil},
+		{"   ", nil},
+		{"，；", nil},
+		{"NRT", []string{"NRT"}},
+		{"nrt, sin", []string{"NRT", "SIN"}},
+		{"nrt， sin；hkg; lax", []string{"NRT", "SIN", "HKG", "LAX"}},
+		{"nrt sin\thkg\nlax", []string{"NRT", "SIN", "HKG", "LAX"}},
+		{"NRT,nrt,NRT , nrt", []string{"NRT"}},
+		{"  nrt ，　sin  ", []string{"NRT", "SIN"}}, // 含全角空格
+		{"东京", []string{"东京"}},
+	}
+	for _, tt := range tests {
+		if got := parseColoList(tt.in); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("parseColoList(%q) = %v, 期望 %v", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestResolveScanScope 扫描范围判定：文本名单优先于数字、按中位延迟排序、
+// 中位数相同按网块数、N 大于可用数量、没有邻近机房仍为限定、都为空未限定、probe 为 nil 未限定
+func TestResolveScanScope(t *testing.T) {
+	// SIN 中位延迟低于 NRT；SJC 非邻近机房，不参与
+	probe := makeColoProbe([]map[string][]float64{
+		{"SIN": {100, 102}}, // 中位 101
+		{"NRT": {130, 144}}, // 中位 137
+		{"SJC": {50}},
+	})
+
+	t.Run("文本名单优先于数字", func(t *testing.T) {
+		scope := resolveScanScope(probe, []string{"NRT"}, 2)
+		if !scope.restricted || len(scope.colos) != 1 || !scope.colos["NRT"] {
+			t.Errorf("应只含文本名单 NRT, 实际 restricted=%v colos=%v", scope.restricted, scope.colos)
+		}
+	})
+
+	t.Run("按中位延迟从小到大取前 N 个", func(t *testing.T) {
+		scope := resolveScanScope(probe, nil, 1)
+		if !scope.restricted || len(scope.colos) != 1 || !scope.colos["SIN"] {
+			t.Errorf("中位延迟最低的 SIN 应被选中, 实际 restricted=%v colos=%v", scope.restricted, scope.colos)
+		}
+		scope = resolveScanScope(probe, nil, 2)
+		if !scope.restricted || len(scope.colos) != 2 || !scope.colos["SIN"] || !scope.colos["NRT"] {
+			t.Errorf("应取前 2 个邻近机房, 实际 restricted=%v colos=%v", scope.restricted, scope.colos)
+		}
+	})
+
+	t.Run("中位数相同按网块数多的在前", func(t *testing.T) {
+		tie := makeColoProbe([]map[string][]float64{
+			{"SIN": {100}}, {"SIN": {100}}, // 命中 2 个网块
+			{"NRT": {100}}, // 中位数相同，命中 1 个网块
+		})
+		scope := resolveScanScope(tie, nil, 1)
+		if !scope.restricted || len(scope.colos) != 1 || !scope.colos["SIN"] {
+			t.Errorf("中位数相同时应选命中网块多的 SIN, 实际 restricted=%v colos=%v", scope.restricted, scope.colos)
+		}
+	})
+
+	t.Run("N 大于可用数量时有几个取几个", func(t *testing.T) {
+		scope := resolveScanScope(probe, nil, 5)
+		if !scope.restricted || len(scope.colos) != 2 {
+			t.Errorf("只有 2 个邻近机房, 实际 restricted=%v colos=%v", scope.restricted, scope.colos)
+		}
+	})
+
+	t.Run("没有邻近机房时集合为空但仍为限定", func(t *testing.T) {
+		p := makeColoProbe([]map[string][]float64{{"SJC": {50}}})
+		scope := resolveScanScope(p, nil, 3)
+		if !scope.restricted || len(scope.colos) != 0 {
+			t.Errorf("无邻近机房应限定且集合为空, 实际 restricted=%v colos=%v", scope.restricted, scope.colos)
+		}
+	})
+
+	t.Run("都为空时未限定", func(t *testing.T) {
+		if scope := resolveScanScope(probe, nil, 0); scope.restricted {
+			t.Errorf("都为空时应未限定, 实际 %+v", scope)
+		}
+	})
+
+	t.Run("probe 为 nil 未限定", func(t *testing.T) {
+		if scope := resolveScanScope(nil, nil, 3); scope.restricted {
+			t.Errorf("probe 为 nil 应未限定, 实际 %+v", scope)
+		}
+	})
+}
+
+// TestPlanIPsOrFallback 空计划的兜底判定：仅未限定模式退回全量随机采样，限定模式不做兜底
+func TestPlanIPsOrFallback(t *testing.T) {
+	t.Run("限定模式空计划不做兜底", func(t *testing.T) {
+		scope := scanScope{restricted: true, colos: map[string]bool{"SIN": true}}
+		if ips := planIPsOrFallback(nil, scope, 1); len(ips) != 0 {
+			t.Errorf("限定模式空计划应不生成任何 IP, 实际 %d 个", len(ips))
+		}
+	})
+	t.Run("未限定模式空计划退回全量随机采样", func(t *testing.T) {
+		if ips := planIPsOrFallback(nil, scanScope{}, 1); len(ips) == 0 {
+			t.Error("未限定模式空计划应退回全量随机采样")
+		}
+	})
+	t.Run("计划非空按计划生成", func(t *testing.T) {
+		b := ipBlock{network: ipToUint32(net.ParseIP("104.16.0.0").To4()), prefix: 20}
+		plan := []planBlock{{block: b, count: 10, nearby: true}}
+		scope := scanScope{restricted: true, colos: map[string]bool{"SIN": true}}
+		if ips := planIPsOrFallback(plan, scope, 1); len(ips) != 10 {
+			t.Errorf("计划非空应按计划生成 10 个 IP, 实际 %d 个", len(ips))
+		}
+	})
 }
 
 // TestBuildScanPlan 扫描计划：数量公式、总量上限缩减、兜底空计划、顺序与 IP 落块
@@ -141,7 +281,7 @@ func TestBuildScanPlan(t *testing.T) {
 	t.Run("数量公式", func(t *testing.T) {
 		blocks := []ipBlock{b20, b24}
 		probe := makeProbe(t, blocks, blockClassNearby, blockClassNormal)
-		plan := buildScanPlan(blocks, probe, 1)
+		plan := buildScanPlan(blocks, probe, 1, scanScope{})
 		if len(plan) != 2 {
 			t.Fatalf("计划项数 = %d, 期望 2", len(plan))
 		}
@@ -154,7 +294,7 @@ func TestBuildScanPlan(t *testing.T) {
 			t.Errorf("普通 /24 网块 count = %d nearby = %v, 期望 1 与 false", plan[1].count, plan[1].nearby)
 		}
 		// 邻近 /20 且 v4Sample=2：8×2×16 = 256
-		plan = buildScanPlan(blocks, probe, 2)
+		plan = buildScanPlan(blocks, probe, 2, scanScope{})
 		if plan[0].count != 256 {
 			t.Errorf("v4Sample=2 时邻近 /20 count = %d, 期望 256", plan[0].count)
 		}
@@ -165,7 +305,7 @@ func TestBuildScanPlan(t *testing.T) {
 		probe := makeProbe(t, blocks, blockClassNearby)
 		// /24 的容量是 254，不超过 256：不论采样参数如何都直接全量扫描
 		for _, sample := range []int{1, 40} {
-			plan := buildScanPlan(blocks, probe, sample)
+			plan := buildScanPlan(blocks, probe, sample, scanScope{})
 			if plan[0].count != b24.capacity() {
 				t.Errorf("v4Sample=%d 时 /24 邻近网块 count = %d, 期望全量 %d", sample, plan[0].count, b24.capacity())
 			}
@@ -181,7 +321,7 @@ func TestBuildScanPlan(t *testing.T) {
 			classes[i] = blockClassNearby
 		}
 		probe := makeProbe(t, blocks, classes...)
-		plan := buildScanPlan(blocks, probe, 1000)
+		plan := buildScanPlan(blocks, probe, 1000, scanScope{})
 		total := 0
 		for _, pb := range plan {
 			if pb.count < 1 {
@@ -203,8 +343,25 @@ func TestBuildScanPlan(t *testing.T) {
 	t.Run("全不可达返回空计划", func(t *testing.T) {
 		blocks := []ipBlock{b20, b24}
 		probe := makeProbe(t, blocks, blockClassSkip, blockClassSkip)
-		if plan := buildScanPlan(blocks, probe, 1); len(plan) != 0 {
+		if plan := buildScanPlan(blocks, probe, 1, scanScope{}); len(plan) != 0 {
 			t.Errorf("全不可达时计划应为空, 实际 %d 项", len(plan))
+		}
+	})
+
+	t.Run("限定模式只含目标网块", func(t *testing.T) {
+		blocks := []ipBlock{b20, b24}
+		// b20 命中 SIN（目标），b24 可达但只命中 NRT（非目标），应跳过
+		probe := &lineProbe{blocks: []blockProbe{
+			{probes: 3, reachable: 3, nearbyHits: 1, coloSamples: map[string][]float64{"SIN": {50}}},
+			{probes: 3, reachable: 3, nearbyHits: 1, coloSamples: map[string][]float64{"NRT": {60}}},
+		}}
+		scope := scanScope{restricted: true, colos: map[string]bool{"SIN": true}}
+		plan := buildScanPlan(blocks, probe, 1, scope)
+		if len(plan) != 1 {
+			t.Fatalf("限定模式计划项数 = %d, 期望 1（只含目标网块）", len(plan))
+		}
+		if !plan[0].nearby || plan[0].count != 128 {
+			t.Errorf("目标 /20 网块 count = %d nearby = %v, 期望 128 与 true", plan[0].count, plan[0].nearby)
 		}
 	})
 
@@ -213,7 +370,7 @@ func TestBuildScanPlan(t *testing.T) {
 		b24b := ipBlock{network: b24.network + 256, prefix: 24}
 		blocks := []ipBlock{b20, b24, b20b, b24b}
 		probe := makeProbe(t, blocks, blockClassNormal, blockClassNearby, blockClassNearby, blockClassNormal)
-		plan := buildScanPlan(blocks, probe, 1)
+		plan := buildScanPlan(blocks, probe, 1, scanScope{})
 		for i, pb := range plan {
 			if want := i < 2; pb.nearby != want {
 				t.Errorf("计划顺序错误: 第 %d 项 nearby = %v, 期望 %v", i, pb.nearby, want)
