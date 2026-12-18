@@ -92,9 +92,14 @@
    探测样本落在选中机房的网块成为目标网块，按邻近网块的规则密集采样；其余可达网块（包括落在别的邻近机房的）全部跳过，
    没有普通网块，也不做兜底的全量随机采样。
 4. **日志**：开始扫描前说明按设置只扫哪些机房（前 N 个模式先列出邻近机房的延迟排名）；计划为空时如实写「没有落到 … 的可达网块, 本次不扫描」；
-   扫描结束只汇总选中机房的结果。
+   扫描结束只汇总选中机房的结果；设置的个数多于线路探测命中的邻近机房数时明说，
+   例如「设置取前 2 个邻近机房，但线路探测只命中 1 个：HKG (香港)，其余机房跳过」（V5.0.3 起）。
 5. **作用范围**：只影响 IPv4 扫描。IPv6 扫描沿用原方式，设置了限制时在日志里提示一句。
 6. **后端接口**：`StartScan` 增加最后两个参数 `targetColos string, nearbyTopN int`；`NewScanner` 的签名不变，新增的 `TargetColos`、`NearbyTopN` 是 `Scanner` 的可选字段。
+7. **结果只含所选机房（V5.0.3 起）**：扫描范围按网块确定，被选中的网块里仍有少量 IP 实际落到别的机房。V5.0.2 及以前这些 IP 会进结果
+   （实测名单 `NRT,SIN` 时约 4%，只扫香港的 22 个网块时约 1.4%；真机上出现过「只扫香港、结果里有 4 个地区」）。
+   现在它们的测量照做，但不进结果列表、不发给页面、不计入「已发现」，扫描结束时（包括中途停止）写一行
+   「所选机房之外的 IP 未计入结果：LAX 18 个，SJC 10 个，SEA 6 个，共 34 个」。不限定范围时行为不变。
 
 ### 3.7 多平台构建（V5.0.2 起）
 
@@ -104,15 +109,15 @@
 | 平台 | 状态 | 说明 |
 |---|---|---|
 | Windows amd64 / arm64 | 提供 | 在 Windows 上 `wails build` 与 `wails build -platform windows/arm64`，并用界面自动化验证 |
-| Linux amd64 | 提供 | 在一台 Ubuntu 22.04 服务器的容器里构建，见下文；只做了无头启动测试 |
+| Linux amd64 | 提供 | V5.0.3 起由 GitHub Actions 的 `ubuntu-22.04` runner 构建；V5.0.2 的包是在一台 Ubuntu 22.04 服务器的容器里构建的，见下文。只做过无头启动测试 |
 | Linux arm64 | 提供 | GitHub Actions 的 `ubuntu-22.04-arm` runner 构建；只核对了文件结构、架构和依赖 |
 | macOS | 提供 | GitHub Actions 的 `macos-15-intel` runner 构建 `darwin/universal` 通用包；只核对了文件结构和架构 |
-| Android（arm64） | 测试版 | GitHub Actions 构建，只保留核心功能、没有导出；目前只做到构建通过和静态核对，没有在真机上验证过。做法见 3.8 节 |
+| Android（arm64） | 提供（V5.0.3 起） | GitHub Actions 构建，用正式密钥签名，只保留核心功能、没有导出；在一台安卓真机上跑通了扫描流程。做法见 3.8 节 |
 
 其余平台的安装包由 `.github/workflows/release.yml` 构建：推送 `v*` 标签时自动运行，或在 Actions 页面手动指定标签给已有的 Release 补包
 （勾选「试运行」则只构建、不上传）。macOS 任务用的是 Intel 的 Mac runner，因为 2026-12 实测 GitHub 的 arm64 Mac runner 两次排队 15 分钟后被平台取消。
 
-Linux amd64 的构建方式（2026-12-18）：
+Linux amd64 在 V5.0.2 时的构建方式（2026-12-18；V5.0.3 起和 arm64 一样交给 GitHub Actions，构建矩阵里加了 `ubuntu-22.04` 一行，下面这段留作记录）：
 
 - **构建机**：局域网里一台 1 核、1.9 GB 内存的 Ubuntu 22.04 服务器，上面还跑着别的服务。全程在带资源上限的 Docker 容器里进行
   （内存上限 1 GB、1 个 CPU），主机上不装任何开发库，构建完成后删除容器、镜像和工作目录。
@@ -126,7 +131,7 @@ Linux amd64 的构建方式（2026-12-18）：
 - **兼容性**：因为链接的是 WebKitGTK 4.0，只适用于带 4.0 的发行版（Ubuntu 22.04、Debian 12 等）。上游的 Linux 包有同样的限制。
   要支持只带 4.1 的新发行版，需要用 `-tags webkit2_41` 另外构建一份。
 
-### 3.8 Android 版（测试中）
+### 3.8 Android 版（V5.0.3 起）
 
 Wails v2 不支持 Android。上游的 apk 是作者另外用 Kotlin 写的原生应用，源码未公开，没有可以照搬的代码。
 这里的做法是让同一套后端和界面在 Android 上跑起来，只保留核心功能（扫描、停止、地区测速、完全测速、复制 IP），不做导出。
@@ -161,8 +166,13 @@ Wails v2 不支持 Android。上游的 apk 是作者另外用 Kotlin 写的原�
   所以在 `MainActivity.java` 里改成 `.js` 路径按 `application/javascript` 返回。
 - **构建**：在 GitHub Actions 上完成（`release.yml` 的 `android` 任务）：用 NDK 执行
   `go build -buildmode=c-shared -tags production,android` 得到 `libwails.so`（按 16 KB 内存页对齐），再 `gradlew assembleRelease`。
-  签名用的是一把固定的测试密钥：CI 第一次运行时用 `keytool` 生成，之后随 Gradle 缓存保存，通过工程已有的 `ANDROID_KEYSTORE_*` 环境变量交给 Gradle
-  （连续两轮构建验证过，签名保持不变）；本地构建没有设置这些环境变量时用调试证书签名。
+  签名用的是正式密钥（2026-12-19 起）：密钥库是 PKCS12 格式（别名 `cfscan`，RSA 2048，有效期 100 年），以 base64 存在仓库 Secrets 的
+  `ANDROID_KEYSTORE_BASE64` 里，口令和别名是另外三项（`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）；
+  每次运行现解出来，通过工程已有的 `ANDROID_KEYSTORE_*` 环境变量交给 Gradle，日志里打印证书有效期和 SHA-256 指纹（正式证书的指纹是
+  `9F:23:E7:E5:15:85:77:34:A0:3D:5D:0B:1E:DD:ED:AB:1B:66:0B:67:AD:D2:0B:40:3C:C6:C6:31:6C:5D:C3:4D`），用来核对发布用的是哪把密钥。
+  没有配置这些 Secrets 时只有试运行能继续：退回一把测试密钥（第一次运行时用 `keytool` 生成，随 Gradle 缓存保存）；要上传到 Release 的运行直接失败，
+  免得发出不能覆盖升级的包。本地构建没有设置这些环境变量时用调试证书签名。密钥库文件和口令的备份由仓库所有者在本机保管，不在仓库里。
+  V5.0.3 之前的测试包是用测试密钥签名的，换到正式包要先卸载。
   Maven Central 会按出口 IP 限流，runner 上偶尔收到 429，所以加了依赖缓存和失败重试。
 - **依赖影响**：Wails v3 v3.1.0 要求 Go 1.26，`go.mod` 的版本要求随之从 1.25 提到 1.26；`x/net`、`x/sys`、`x/text`、`x/crypto` 被一并升级。
   升级后桌面版重新构建并做过界面回归（2026-12-19），Linux arm64 和 macOS 的 CI 构建也通过。
@@ -195,6 +205,7 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
 | 只填 2（前两个邻近机房） | 2042 | 15 秒 | 1463 个（新加坡 1276、东京 122） |
 | 名单 `hkg, mfm`（这条线路上没有） | 0 | 约 1 秒 | 0 个，提示没有落到这些机房的可达网块，没有兜底 |
 
+V5.0.3 起，限定模式下落在所选机房之外的 IP 不计入结果：上表两个限定用例的结果会分别少 57 个和 65 个，地区统计里只剩所选机房。
 耗时不含首次扫描约 21 秒的线路探测（四次扫描都在探测缓存 10 分钟的有效期内）。
 
 ## 5. 步骤与状态
@@ -213,14 +224,18 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
 | 10 | 发布 V5.0.2：提交、推送、GitHub Release | 已完成（2026-12-18） |
 | 11 | 多平台：Linux amd64 构建、无头启动测试、追加到 V5.0.2 Release | 已完成（2026-12-18） |
 | 12 | 发布工作流：GitHub Actions 构建 Linux arm64 与 macOS 通用包，追加到 V5.0.2 Release | 已完成（2026-12-18） |
-| 13 | Android 版（Wails v3 加前端兼容层，见 3.8 节）：后端拆分、兼容层、Gradle 工程、CI 任务 | 进行中（2026-12-19，在 `android` 分支；CI 已能产出 apk，第一轮真机测试暴露方法全名写错，已修复并补了本机浏览器模拟，等第二轮真机测试） |
+| 13 | Android 版（Wails v3 加前端兼容层，见 3.8 节）：后端拆分、兼容层、Gradle 工程、CI 任务 | 已完成（2026-12-19，两轮真机测试后合并到 `main`） |
+| 14 | 限定范围时结果只含所选机房，邻近机房不足时日志明说（V5.0.3，见 3.6 节） | 已完成（2026-12-19） |
+| 15 | 发布 V5.0.3：Android 正式签名密钥、Linux amd64 改由 Actions 构建、合并 `android` 分支并打标签 | 进行中（2026-12-19） |
 
 ## 6. 验证方式
 
 - `go vet ./...`、`gofmt -l .`、`go test ./...` 全部通过。
 - 单元测试（不访问外部网络）：`TestParseColoFromBody`、`TestMeasureIP`、`TestIsTLSPort`、`TestSplitIPv4Blocks`、
   `TestClassifyBlock`、`TestBuildScanPlan`、`TestProbeCache`、`TestStopBeforeRun`、`TestIsNearbyColo`、
-  `TestParseColoList`、`TestResolveScanScope`、`TestPlanIPsOrFallback`（分类与计划两个测试各含限定模式的子用例）。
+  `TestParseColoList`、`TestResolveScanScope`、`TestPlanIPsOrFallback`（分类与计划两个测试各含限定模式的子用例）；
+  V5.0.3 新增 `TestHandleScanResultRestrictedScope`、`TestHandleScanResultUnrestricted`（限定模式下机房外的结果不进列表、不上报、不计数）、
+  `TestFormatExcludedResults`、`TestFormatTopNScopeLine`、`TestLogScanScopeTopNMoreThanRanked`（两行日志的文案与排序）。
 - 实测用例 `TestLiveIPv4Scan` 默认跳过，设置 `CFSCAN_LIVE=1` 后在真实线路上跑一次完整扫描并打印日志，
   供人工查看：`CFSCAN_LIVE=1 go test -count=1 -run TestLiveIPv4Scan -v .`。
 - 构建与界面验证：`wails build` 后运行 `build/bin/CloudFlareScanCN.exe`。
@@ -240,7 +255,8 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
   并走了一遍扫描、地区测速、停止任务，确认兼容层转发的方法名和参数正确、事件能驱动界面更新。它覆盖不到的是
   Wails 在 Android 上的真实传输层（Java 桥接、事件下发）和系统行为，这些仍要真机确认。
   下载 apk 后用 Python 的 zipfile 静态核对：`lib/arm64-v8a/libwails.so`、`classes.dex`、`AndroidManifest.xml` 都在包里，
-  并在共享库里搜索入口页和兼容层的内容。真机上已确认页面能加载、调用链路是通的；完整流程在第二轮真机测试中确认。
+  并在共享库里搜索入口页和兼容层的内容；用 `keytool -printcert -jarfile` 读出签名证书的指纹，与 3.8 节的正式证书指纹比对。
+  真机上两轮测试的结果见第 7 节。
 - 设置面板的界面验证：正式构建不开放 WebView2 调试端口，改用 Windows 界面自动化（`UIAutomationClient`）操作真实窗口——
   打开设置、填入两个输入项、保存后重新打开核对是否持久化，再分别以「名单」「前 N 个」「两项留空」「名单不命中」四种设置各跑一次 IPv4 扫描并核对日志。
 
@@ -249,17 +265,18 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
 - **竞态检测未运行**：`go test -race` 需要 C 编译器，本机未启用 cgo。并发部分经过独立代码审查，但没有用检测器实跑。
 - **探测阶段进度条**：进度按阶段各自计数，探测结束、开始正式扫描时进度条会从 0 重新计。
 - **邻近机房集合是固定的**：写在 `probe.go` 的 `nearbyColos` 里（21 个）。「只扫前几个」从这个集合里选；要扫集合之外的机房（例如洛杉矶），用名单方式。
-- **限定模式按网块取 IP**：一个 /20 网块里少量 IP 会落到别的机房（实测名单 `NRT,SIN` 时约 4% 落到美西），这些 IP 会正常出现在结果里。
+  线路探测在邻近机房里只命中一个时，「前 N 个」就只取到这一个（手机流量线路上常见：只命中香港，其余都落到美国），日志会写明。
+- **限定模式按网块取 IP**：一个 /20 网块里少量 IP 会落到别的机房（实测名单 `NRT,SIN` 时约 4% 落到美西）。V5.0.3 起这些 IP 不计入结果（见 3.6 节），但测量它们的时间仍然花掉。
 - **Linux 包没有在真实桌面上验证过**：只做了无头启动测试（程序能启动、不崩溃），没有在真实的 Linux 桌面上打开界面操作。
 - **Linux 包只支持 WebKitGTK 4.0**：Ubuntu 24.04、Debian 13、Arch、Fedora 等只带 4.1 的发行版不能运行，需要另构建一份 `webkit2_41` 版本。
 - **Linux arm64 与 macOS 包没有运行验证**：只核对了文件结构、架构（通用二进制的两个切片都完整）和依赖版本，没有在真机上启动过。
-- **Android 版只做过一轮真机测试**（2026-12-19）：页面能加载，运行时和后端之间的调用链路是通的，但当时后端方法的全名写错，
-  所有按钮都调用失败。已修复（见 3.8 节），等第二轮真机测试。界面排版和软键盘下的设置面板已在本机浏览器里按手机尺寸检查过；
-  息屏或切到后台后扫描是否被系统暂停、复制 IP 是否可用、完整扫描测速流程是否顺畅，仍要真机确认。Wails 官方对 Android 仍标注为实验性。
+- **Android 版只在一台真机上验证过**（2026-12-19，两轮）：第一轮暴露了后端方法全名写错的问题，已修复（见 3.8 节）；
+  第二轮用户确认可以用了，并跑通了一次限定范围的 IPv4 扫描（探测 382 个网块、测量 2942 个 IP、得到 2408 个结果）。
+  没有专门验证的：息屏或切到后台后扫描是否被系统暂停、复制 IP、软键盘弹出时设置面板的实际观感（界面排版和面板已在本机浏览器里按手机尺寸检查过）。
+  Wails 官方对 Android 仍标注为实验性。
 - **Android 版需要较新的系统 WebView**：运行时和前端用了可选链等较新的语法，老旧的 WebView 会白屏（入口页会显示「加载失败」或「错误」）。
-- **Android 版的 apk 用测试密钥签名**：CI 生成的测试密钥保存在 Gradle 缓存里，缓存命中时签名保持不变，新构建可以直接覆盖安装；
-  缓存失效（GitHub 的缓存 7 天不访问会被清理）或 Gradle 配置变更后会换密钥，那时要先卸载旧版（设置会丢）。
-  正式发布前应该换成固定的正式签名证书，并由用户保管。
+- **Android 版的签名密钥要保管好**：正式密钥只在仓库 Secrets 和所有者的本机备份里各有一份。Secrets 在 GitHub 上读不回来，
+  两份都丢了以后的新版本就不能覆盖安装。签名不同的包（例如 V5.0.3 之前的测试包）要先卸载才能装，应用里的设置会丢。
 - **限制范围只对 IPv4 生效**：IPv6 扫描没有邻近优先，也不受这两个设置影响。
 - **缓存只在内存里**：重启程序后首次扫描会重新探测（约 20 秒）。
 - **IPv6 没有做邻近优先**：只享受了新的度量方式。

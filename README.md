@@ -8,7 +8,7 @@ Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [x
 ## 与上游的区别
 
 - **邻近优先扫描**：点「IPv4 扫描」后先用约 20 秒探测各个 Cloudflare 网段在你的线路上落到哪个机房，再对落在邻近机房（香港、澳门、台北、东京、大阪、首尔、新加坡、曼谷、吉隆坡等）的网段密集扫描，直接跳过不可达的网段。探测结果缓存 10 分钟，期间重复扫描不再探测。
-- **可以只扫指定机房**：在「设置」里填机房码名单（如 `NRT,SIN`），或者填「只扫前几个邻近机房」的个数。扫描只对落在这些机房的网段密集采样，其余网段直接跳过，扫描本身的耗时因此明显缩短。两项都留空时扫描全部可达网段。
+- **可以只扫指定机房**：在「设置」里填机房码名单（如 `NRT,SIN`），或者填「只扫前几个邻近机房」的个数。扫描只对落在这些机房的网段密集采样，其余网段直接跳过，扫描本身的耗时因此明显缩短。两项都留空时扫描全部可达网段。结果也只包含这些机房的 IP：被选中的网段里少数实际落到别的机房的 IP 不计入结果，日志里会写明各有几个（V5.0.3 起）。
 - **真实延迟**：延迟改为一次请求的真实往返时间。即使路由器或代理在本地提前应答了 TCP 握手，数值仍然反映真实链路；连不上的 IP 不会再以「未知地区」混进结果。
 - **扫描更快、可随时停止**：固定并发池，点「停止任务」立即生效，已扫到的结果保留。
 - **仓库可以重新编译**：上游缺少前端源码，本仓库补回了官方 V5.0 发布包中的前端构建产物并做了少量修改（见 [frontend/README.md](frontend/README.md)）。
@@ -24,7 +24,7 @@ Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [x
 | 新加坡 SIN | 101 个 | 1178 个 | 1174 个 |
 
 限定扫描范围的效果（V5.0.2，同一条线路）：两项留空时测量 4524 个 IP、用时 36 秒；名单填 `NRT,SIN` 时只测量 2042 个 IP、
-用时 16 秒，找到的 1468 个 IP 里新加坡 1273 个、东京 138 个。
+用时 16 秒，找到的 1468 个 IP 里新加坡 1273 个、东京 138 个（另有 57 个落到美西，V5.0.3 起不再计入结果）。
 
 ## 下载与平台支持
 
@@ -35,15 +35,15 @@ Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [x
 | Windows x64 / ARM64 | 提供 | 运行 `CloudFlareScanCN.exe` |
 | Linux x86-64 / arm64 | 提供（V5.0.2 起） | 单个可执行文件，`chmod +x CloudFlareScanCN` 后运行。需要系统带有 WebKitGTK 4.0（Ubuntu 22.04、Debian 12、Linux Mint 21 等）；只带 WebKitGTK 4.1 的发行版（Ubuntu 24.04、Debian 13、Arch、Fedora）暂不支持 |
 | macOS（Intel 与 Apple 芯片通用） | 提供（V5.0.2 起） | 解压出 `CloudFlareScanCN.app`。应用没有经过 Apple 公证，首次打开会被拦截，处理方法见发布说明 |
-| Android（arm64） | 测试中 | 下载 apk 直接安装（Android 5.0 及以上，需要较新的系统 WebView）。扫描、停止、地区测速、完全测速、复制 IP 都可用，没有「导出结果」。桌面版用的 Wails v2 不支持 Android，Android 版改用 Wails v3 加一层前端兼容层实现；目前只在一台真机上确认了页面能加载，完整流程还在验证 |
+| Android（arm64） | 提供（V5.0.3 起） | 下载 apk 直接安装（Android 5.0 及以上，需要较新的系统 WebView）。扫描、停止、地区测速、完全测速、复制 IP 都可用，没有「导出结果」。桌面版用的 Wails v2 不支持 Android，Android 版改用 Wails v3 加一层前端兼容层实现；已在一台安卓真机上跑通扫描流程，息屏或切到后台时的表现还没有专门验证 |
 
 ## 使用方法
 
 1. （可选）点右上角「设置」，限制扫描范围：
    - 「只扫描这些机房」：填三字机房码，逗号分隔，例如 `NRT,SIN`。常见机房码：HKG 香港、MFM 澳门、TPE 台北、NRT 东京、KIX 大阪、ICN 首尔、SIN 新加坡、BKK 曼谷、KUL 吉隆坡；完整列表可以在扫描后的「输入地区码」下拉框里看到。
-   - 「只扫前几个邻近机房」：填一个数字，例如 2 表示只扫延迟最低的两个邻近机房。名单有内容时以名单为准；两项都留空则扫描全部。
+   - 「只扫前几个邻近机房」：填一个数字，例如 2 表示只扫延迟最低的两个邻近机房。「邻近机房」是固定的一组亚洲机房（香港、东京、新加坡、首尔等），线路探测实际命中几个就只扫几个，日志会写明，例如「设置取前 2 个邻近机房，但线路探测只命中 1 个」。名单有内容时以名单为准；两项都留空则扫描全部。
 2. 点「IPv4 扫描」（或「IPv6 扫描」）。日志里会先显示线路探测结果：各机房命中了几个网段、中位延迟多少、跳过了多少个不可达网块。
-3. 扫描结束后，日志底部有地区统计。在「输入地区码」下拉框里选择地区，例如 `NRT (东京)`、`SIN (新加坡)`，点「地区测速」。
+3. 扫描结束后，日志底部有地区统计；限定了范围时，前面还会有一行「所选机房之外的 IP 未计入结果」，说明有多少 IP 因为落在所选机房之外被排除。在「输入地区码」下拉框里选择地区，例如 `NRT (东京)`、`SIN (新加坡)`，点「地区测速」。
 4. 「完全测速」对所有结果测速；「测速结果」页签按下载速度排序，点「复制」可复制 IP；「导出结果」导出 CSV 或 CM 格式（仅桌面版，Android 版没有导出）。
 
 首次扫描包含约 20 秒的线路探测；10 分钟内再次扫描会直接复用探测结果，改了扫描范围设置也不用重新探测。限制扫描范围只对 IPv4 扫描生效。
@@ -75,12 +75,15 @@ wails build
     -ldflags="-w -s" -o android/app/src/main/jniLibs/arm64-v8a/libwails.so .
   (cd android && ./gradlew assembleRelease)
   ```
-  产物是 `android/app/build/outputs/apk/release/app-release.apk`。没有设置签名用的环境变量（`ANDROID_KEYSTORE_FILE` 等）时用调试证书签名，可以直接安装；
-  GitHub Actions 构建的包用一把固定的测试密钥签名，同一批缓存里的构建可以互相覆盖安装。
+  产物是 `android/app/build/outputs/apk/release/app-release.apk`。签名通过四个环境变量交给 Gradle：`ANDROID_KEYSTORE_FILE`（密钥库文件，JKS 或 PKCS12）、
+  `ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。没有设置时用调试证书签名，可以直接安装，但和正式包的签名不同。
+  GitHub Actions 构建的包用正式密钥签名，密钥和口令保存在仓库 Secrets 里（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）；
+  没有配置这些 Secrets 时，试运行会退回一把测试密钥，要上传到 Release 的运行直接失败。
+  签名不同的包不能覆盖安装：从测试密钥签名的包换到正式包（或反过来）要先卸载旧版，应用里的设置会丢。
   前端改了文件名之后要同步修改 `android/web/index.html` 里的引用，`go test` 会检查。
 
-发布包的来源：Windows 的两个包在本机构建；Linux x86-64 是在 Ubuntu 22.04 的容器里构建的（只要求 GLIBC 2.34，依赖 WebKitGTK 4.0）；
-Linux arm64、macOS 通用包与 Android 的 apk 由 [GitHub Actions](.github/workflows/release.yml) 构建——推送 `v*` 标签时自动运行，也可以在 Actions 页面手动运行给已有的 Release 补包。
+发布包的来源：Windows 的两个包在本机构建；Linux 的两个包、macOS 通用包与 Android 的 apk 由 [GitHub Actions](.github/workflows/release.yml) 构建
+（Linux 在 Ubuntu 22.04 环境里构建，只要求 GLIBC 2.34，依赖 WebKitGTK 4.0）——推送 `v*` 标签时自动运行，也可以在 Actions 页面手动运行给已有的 Release 补包。
 详细过程记录在 [docs/PLAN.md](docs/PLAN.md) 的 3.7、3.8 节。
 
 产物在 `build/bin/CloudFlareScanCN`。CN 版基于上游 V5.0，版本号从 5.0.1 开始。
