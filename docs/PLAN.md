@@ -107,7 +107,7 @@
 | Linux amd64 | 提供 | 在一台 Ubuntu 22.04 服务器的容器里构建，见下文；只做了无头启动测试 |
 | Linux arm64 | 提供 | GitHub Actions 的 `ubuntu-22.04-arm` runner 构建；只核对了文件结构、架构和依赖 |
 | macOS | 提供 | GitHub Actions 的 `macos-15-intel` runner 构建 `darwin/universal` 通用包；只核对了文件结构和架构 |
-| Android | 不支持 | Wails v2 不支持 Android。上游的 apk 是作者另外用 Kotlin 写的原生应用（没有 Go 代码，也没有 WebView），源码未公开，仓库里没有 Android 工程 |
+| Android（arm64） | 测试版 | GitHub Actions 构建，只保留核心功能、没有导出；目前只做到构建通过和静态核对，没有在真机上验证过。做法见 3.8 节 |
 
 其余平台的安装包由 `.github/workflows/release.yml` 构建：推送 `v*` 标签时自动运行，或在 Actions 页面手动指定标签给已有的 Release 补包
 （勾选「试运行」则只构建、不上传）。macOS 任务用的是 Intel 的 Mac runner，因为 2026-12 实测 GitHub 的 arm64 Mac runner 两次排队 15 分钟后被平台取消。
@@ -125,6 +125,40 @@ Linux amd64 的构建方式（2026-12-18）：
   依赖 `libwebkit2gtk-4.0.so.37`，与上游的 Linux 包一致。
 - **兼容性**：因为链接的是 WebKitGTK 4.0，只适用于带 4.0 的发行版（Ubuntu 22.04、Debian 12 等）。上游的 Linux 包有同样的限制。
   要支持只带 4.1 的新发行版，需要用 `-tags webkit2_41` 另外构建一份。
+
+### 3.8 Android 版（测试中）
+
+Wails v2 不支持 Android。上游的 apk 是作者另外用 Kotlin 写的原生应用，源码未公开，没有可以照搬的代码。
+这里的做法是让同一套后端和界面在 Android 上跑起来，只保留核心功能（扫描、停止、地区测速、完全测速、复制 IP），不做导出。
+
+- **两个入口，按编译标签分开**：`main_desktop.go`（`!android`，Wails v2，内容就是原来的 `main.go`）和 `main_android.go`（`android`，Wails v3）。
+  `app.go`、`scanner.go` 等后端代码两边共用。
+- **与界面框架打交道的调用收口成两个方法**：`App.emit`（给前端发事件）和 `App.saveDialog`（另存为对话框），
+  桌面与 Android 各有一份实现（`bridge_desktop.go`、`bridge_android.go`），`app.go` 里不再直接出现 Wails v2 的 `runtime` 包。
+- **前端不重新打包**：桌面的前端产物按 Wails v2 的调用约定编写，只用到 `window.runtime.EventsOnMultiple`、`EventsOff`
+  和 6 个 `window.go.main.App.*` 方法。Android 版在它上面叠三个文件（`android/web/`）：
+  - `index.html`：桌面的入口页加上运行时脚本和兼容层，另有一段内联脚本在出错时把信息显示在页面底部（手机上看不到控制台，方便截图反馈）；
+  - `shim.js`：用 v3 的运行时模拟出 v2 的 `window.go` 和 `window.runtime`；
+  - `android.css`：隐藏「导出结果」按钮和设置里的「导出格式」；另外让按钮行、页签和「地区码 / 测速数量 / 端口」一行按可用宽度平分，
+    因为桌面版是按 430 像素宽的窗口设计的，两个固定 180 像素的页签按钮在 360～393 像素宽的手机上会被裁掉。
+- **事件参数**：v2 把事件参数逐个传给页面的监听函数，v3 在只有一个参数时会把它单独取出来。
+  Android 版发事件时始终把参数切片当成一个参数传，兼容层再把数组展开，页面代码不用改。
+- **按名调用**：v3 按名调用后端方法用的是「模块路径.类型名.方法名」，本项目是 `cf-scanner.App.<方法>`，写死在 `shim.js` 里，
+  由 `TestAndroidShimMethodNames` 用反射核对。
+- **没有导出**：Android 没有系统的另存为对话框。界面上隐藏了入口，后端的 `saveDialog` 直接返回错误。
+- **Gradle 工程**（`android/`）：取自 Wails v3.1.0 官方模板，去掉了 Taskfile 和辅助脚本。
+  - Java 包名保持 `com.wails.app`（Wails 的 JNI 入口写死了这个名字），应用标识是 `com.codingthedream.cloudflarescancn`；
+  - 只打包 `arm64-v8a`；版本号写在 `android/app/build.gradle` 的 `versionName` / `versionCode` 里，发版时要手动改；
+  - `targetSdk` 停在 34：Android 15 起对 35 及以上的应用强制全面屏显示，内容会顶到状态栏和导航栏下面，这里没有做适配；
+  - 去掉了定位、相机、生物识别、通知、振动等用不到的权限，只留联网、网络状态和前台服务。
+- **对模板的一处修改**：模板把 `/wails/` 路径下的请求一律按 `application/json` 返回。官方前端把运行时从 npm 包打进了脚本，不受影响；
+  本项目的入口页要加载 `/wails/runtime.js`，而浏览器对 ES 模块脚本严格检查 MIME 类型，按 JSON 返回会被拒绝、页面白屏。
+  所以在 `MainActivity.java` 里改成 `.js` 路径按 `application/javascript` 返回。
+- **构建**：在 GitHub Actions 上完成（`release.yml` 的 `android` 任务）：用 NDK 执行
+  `go build -buildmode=c-shared -tags production,android` 得到 `libwails.so`（按 16 KB 内存页对齐），再 `gradlew assembleRelease`。
+  没有配置正式签名时用调试证书签名。Maven Central 会按出口 IP 限流，runner 上偶尔收到 429，所以加了依赖缓存和失败重试。
+- **依赖影响**：Wails v3 v3.1.0 要求 Go 1.26，`go.mod` 的版本要求随之从 1.25 提到 1.26；`x/net`、`x/sys`、`x/text`、`x/crypto` 被一并升级。
+  升级后桌面版重新构建并做过界面回归（2026-12-19），Linux arm64 和 macOS 的 CI 构建也通过。
 
 ## 4. 实测对比
 
@@ -172,7 +206,7 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
 | 10 | 发布 V5.0.2：提交、推送、GitHub Release | 已完成（2026-12-18） |
 | 11 | 多平台：Linux amd64 构建、无头启动测试、追加到 V5.0.2 Release | 已完成（2026-12-18） |
 | 12 | 发布工作流：GitHub Actions 构建 Linux arm64 与 macOS 通用包，追加到 V5.0.2 Release | 已完成（2026-12-18） |
-| 13 | Android 版（Wails v3 加前端兼容层，见第 7 节） | 待决定 |
+| 13 | Android 版（Wails v3 加前端兼容层，见 3.8 节）：后端拆分、兼容层、Gradle 工程、CI 任务 | 进行中（2026-12-19，在 `android` 分支；CI 已能产出 apk，等真机测试） |
 
 ## 6. 验证方式
 
@@ -187,6 +221,11 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
   （退出码 124 表示程序运行到超时被结束，没有崩溃）；另外用 `readelf -V` 确认 GLIBC 版本要求和 WebKitGTK 的 soname。
 - CI 构建的包：下载后用 Python 的 zipfile 读出可执行文件做静态核对——ELF 头里的架构（x86-64 / AArch64）、GLIBC 版本、
   WebKitGTK 的 soname；macOS 包解析通用二进制头，确认同时含 x86_64 和 arm64 两个完整切片，并读取 `Info.plist` 的名称与版本。
+- Android：本机没有 NDK，只做不依赖 cgo 的检查——`GOOS=android GOARCH=arm64 CGO_ENABLED=0 go vet ./...` 和同样的 `go build`；
+  带 cgo 的完整编译在 GitHub Actions 上完成。单元测试 `TestAndroidShimMethodNames` 核对兼容层里写死的后端方法全名，
+  `TestAndroidIndexReferencesExistingFiles` 核对 Android 入口页引用的资源文件都存在。
+  下载 apk 后用 Python 的 zipfile 静态核对：`lib/arm64-v8a/libwails.so`、`classes.dex`、`AndroidManifest.xml` 都在包里，
+  并在共享库里搜索入口页和兼容层的内容。**没有在真机上运行过。**
 - 设置面板的界面验证：正式构建不开放 WebView2 调试端口，改用 Windows 界面自动化（`UIAutomationClient`）操作真实窗口——
   打开设置、填入两个输入项、保存后重新打开核对是否持久化，再分别以「名单」「前 N 个」「两项留空」「名单不命中」四种设置各跑一次 IPv4 扫描并核对日志。
 
@@ -199,9 +238,11 @@ V5.0.2 限定扫描范围的实测（同一条线路、参数相同，用界面�
 - **Linux 包没有在真实桌面上验证过**：只做了无头启动测试（程序能启动、不崩溃），没有在真实的 Linux 桌面上打开界面操作。
 - **Linux 包只支持 WebKitGTK 4.0**：Ubuntu 24.04、Debian 13、Arch、Fedora 等只带 4.1 的发行版不能运行，需要另构建一份 `webkit2_41` 版本。
 - **Linux arm64 与 macOS 包没有运行验证**：只核对了文件结构、架构（通用二进制的两个切片都完整）和依赖版本，没有在真机上启动过。
-- **没有 Android 安装包**：原因见 3.7 节。可行路线是桌面保持 Wails v2、Android 用 Wails v3 加一层 JS 兼容层
-  （前端包只用到 `window.runtime.EventsOnMultiple`、`EventsOff` 和 6 个 `window.go.main.App.*` 方法，运行时本体由程序注入，兼容层只需转接这几个入口），
-  在 GitHub Actions 上构建。代价：Wails 官方对 Android 仍标注为实验性；本机没有 Android SDK 和模拟器，无法本地实测；Android 上没有「另存为」对话框，导出功能要改；尚未实施。
+- **Android 版没有在真机上验证过**：只做到 CI 构建通过和静态核对（见第 6 节）。界面在手机宽度下的排版、软键盘弹出时设置面板的表现、
+  息屏或切到后台后扫描是否被系统暂停，都要真机确认。Wails 官方对 Android 仍标注为实验性。实现方式见 3.8 节。
+- **Android 版需要较新的系统 WebView**：运行时和前端用了可选链等较新的语法，老旧的 WebView 会白屏（入口页会显示「加载失败」或「错误」）。
+- **Android 版的 apk 用调试证书签名**：证书保存在 CI 的 Gradle 缓存里，缓存命中时签名保持不变，新构建可以直接覆盖安装；
+  缓存失效或 Gradle 配置变更后会换证书，那时要先卸载旧版（设置会丢）。正式发布前应该换成固定的正式签名证书。
 - **限制范围只对 IPv4 生效**：IPv6 扫描没有邻近优先，也不受这两个设置影响。
 - **缓存只在内存里**：重启程序后首次扫描会重新探测（约 20 秒）。
 - **IPv6 没有做邻近优先**：只享受了新的度量方式。

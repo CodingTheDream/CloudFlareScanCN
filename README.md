@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/github/license/CodingTheDream/CloudFlareScanCN?style=flat-square)](https://github.com/CodingTheDream/CloudFlareScanCN/blob/main/LICENSE)
 [![upstream](https://img.shields.io/badge/upstream-xiaolin--007%2FCloudFlareScan%20V5.0-blue?style=flat-square)](https://github.com/xiaolin-007/CloudFlareScan)
 
-Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [xiaolin-007/CloudFlareScan](https://github.com/xiaolin-007/CloudFlareScan) V5.0 桌面版（Go + Wails），界面与操作方式基本不变，改动主要在后端；设置面板多了两个限制扫描范围的输入项。
+Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [xiaolin-007/CloudFlareScan](https://github.com/xiaolin-007/CloudFlareScan) V5.0 桌面版（Go + Wails），界面与操作方式基本不变，改动主要在后端；设置面板多了两个限制扫描范围的输入项。另有 Android 版（arm64），与桌面版共用同一套后端和界面，只保留扫描、测速这些核心功能。
 
 ## 与上游的区别
 
@@ -35,7 +35,7 @@ Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [x
 | Windows x64 / ARM64 | 提供 | 运行 `CloudFlareScanCN.exe` |
 | Linux x86-64 / arm64 | 提供（V5.0.2 起） | 单个可执行文件，`chmod +x CloudFlareScanCN` 后运行。需要系统带有 WebKitGTK 4.0（Ubuntu 22.04、Debian 12、Linux Mint 21 等）；只带 WebKitGTK 4.1 的发行版（Ubuntu 24.04、Debian 13、Arch、Fedora）暂不支持 |
 | macOS（Intel 与 Apple 芯片通用） | 提供（V5.0.2 起） | 解压出 `CloudFlareScanCN.app`。应用没有经过 Apple 公证，首次打开会被拦截，处理方法见发布说明 |
-| Android | 不支持 | 桌面版使用的 Wails v2 不支持 Android；上游的 apk 是作者另外用 Kotlin 写的原生应用，源码未公开 |
+| Android（arm64） | 测试版 | 下载 apk 直接安装（Android 5.0 及以上，需要较新的系统 WebView）。扫描、停止、地区测速、完全测速、复制 IP 都可用，没有「导出结果」。桌面版用的 Wails v2 不支持 Android，Android 版改用 Wails v3 加一层前端兼容层实现；目前只做到构建通过和静态核对，还没有在真机上验证过 |
 
 ## 使用方法
 
@@ -44,7 +44,7 @@ Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [x
    - 「只扫前几个邻近机房」：填一个数字，例如 2 表示只扫延迟最低的两个邻近机房。名单有内容时以名单为准；两项都留空则扫描全部。
 2. 点「IPv4 扫描」（或「IPv6 扫描」）。日志里会先显示线路探测结果：各机房命中了几个网段、中位延迟多少、跳过了多少个不可达网块。
 3. 扫描结束后，日志底部有地区统计。在「输入地区码」下拉框里选择地区，例如 `NRT (东京)`、`SIN (新加坡)`，点「地区测速」。
-4. 「完全测速」对所有结果测速；「测速结果」页签按下载速度排序，点「复制」可复制 IP；「导出结果」导出 CSV 或 CM 格式。
+4. 「完全测速」对所有结果测速；「测速结果」页签按下载速度排序，点「复制」可复制 IP；「导出结果」导出 CSV 或 CM 格式（仅桌面版，Android 版没有导出）。
 
 首次扫描包含约 20 秒的线路探测；10 分钟内再次扫描会直接复用探测结果，改了扫描范围设置也不用重新探测。限制扫描范围只对 IPv4 扫描生效。
 
@@ -52,7 +52,7 @@ Cloudflare 优选 IP 扫描测速工具（IPv4 / IPv6）的大陆版。基于 [x
 
 ## 从源码构建（Go 桌面版）
 
-需要 Go 1.25 或更高版本，以及 Wails 命令行工具 v2.15。前端产物已随仓库提供，不需要 Node.js。
+需要 Go 1.26 或更高版本，以及 Wails 命令行工具 v2.15。前端产物已随仓库提供，不需要 Node.js。
 
 ```bash
 go install github.com/wailsapp/wails/v2/cmd/wails@v2.15.0
@@ -64,10 +64,23 @@ wails build
   产物是单个可执行文件 `build/bin/CloudFlareScanCN`。在只有 WebKitGTK 4.1 的发行版（Ubuntu 24.04 等）上改装 `libwebkit2gtk-4.1-dev`，
   并执行 `wails build -tags webkit2_41`；这样编出来的程序只能在这类较新的发行版上运行。
 - **macOS**：需要在装有 Xcode 命令行工具的 Mac 上执行 `wails build`，产物是 `build/bin/<名称>.app`。
+- **Android**：需要 JDK 17 及以上、Android SDK（platform 36、build-tools 36.0.0）和 NDK。后端先编成共享库，再由 Gradle 打成 apk：
+  ```bash
+  export ANDROID_NDK_HOME=<NDK 目录>
+  # <主机类型>：Linux 是 linux-x86_64，Windows 是 windows-x86_64，macOS 是 darwin-x86_64
+  export CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/<主机类型>/bin/aarch64-linux-android21-clang"
+  export CGO_ENABLED=1 GOOS=android GOARCH=arm64 CGO_LDFLAGS="-Wl,-z,max-page-size=16384"
+  mkdir -p android/app/src/main/jniLibs/arm64-v8a
+  go build -buildmode=c-shared -tags production,android -trimpath -buildvcs=false \
+    -ldflags="-w -s" -o android/app/src/main/jniLibs/arm64-v8a/libwails.so .
+  (cd android && ./gradlew assembleRelease)
+  ```
+  产物是 `android/app/build/outputs/apk/release/app-release.apk`。没有设置签名用的环境变量（`ANDROID_KEYSTORE_FILE` 等）时用调试证书签名，可以直接安装。
+  前端改了文件名之后要同步修改 `android/web/index.html` 里的引用，`go test` 会检查。
 
 发布包的来源：Windows 的两个包在本机构建；Linux x86-64 是在 Ubuntu 22.04 的容器里构建的（只要求 GLIBC 2.34，依赖 WebKitGTK 4.0）；
-Linux arm64 与 macOS 通用包由 [GitHub Actions](.github/workflows/release.yml) 构建——推送 `v*` 标签时自动运行，也可以在 Actions 页面手动运行给已有的 Release 补包。
-详细过程记录在 [docs/PLAN.md](docs/PLAN.md) 的 3.7 节。
+Linux arm64、macOS 通用包与 Android 的 apk 由 [GitHub Actions](.github/workflows/release.yml) 构建——推送 `v*` 标签时自动运行，也可以在 Actions 页面手动运行给已有的 Release 补包。
+详细过程记录在 [docs/PLAN.md](docs/PLAN.md) 的 3.7、3.8 节。
 
 产物在 `build/bin/CloudFlareScanCN`。CN 版基于上游 V5.0，版本号从 5.0.1 开始。
 
