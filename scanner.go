@@ -29,6 +29,8 @@ type Scanner struct {
 	TargetColos []string
 	// NearbyTopN TargetColos 为空且大于 0 时，只扫探测到的邻近机房中延迟最低的前 N 个
 	NearbyTopN int
+	// ProbeCacheTTL 线路探测缓存有效期；<= 0 表示不复用缓存，每次扫描都重新探测
+	ProbeCacheTTL time.Duration
 
 	OnLog      func(msg string)
 	OnProgress func(current, total, found int, speed float64)
@@ -53,6 +55,7 @@ func NewScanner(version, port, maxWorkers, latencyThreshold, v4Sample, v6Sample 
 		LatencyThreshold: latencyThreshold,
 		V4Sample:         v4Sample,
 		V6Sample:         v6Sample,
+		ProbeCacheTTL:    probeCacheTTLFor(defaultProbeCacheMinutes),
 		ctx:              ctx,
 		cancel:           cancel,
 	}
@@ -117,9 +120,9 @@ func (s *Scanner) runIPv4(ctx context.Context, results *[]ScanResult, found *int
 		sample = 1 // v4Sample ≤ 0 按 1 处理
 	}
 
-	// 阶段一：线路探测（缓存有效期内直接复用）
+	// 阶段一：线路探测（缓存有效期内直接复用；有效期为 0 时每次都重新探测）
 	blocks := splitIPv4Blocks()
-	probe := cachedProbe(s.Port)
+	probe := cachedProbe(s.Port, s.ProbeCacheTTL)
 	if probe != nil {
 		s.log(fmt.Sprintf("线路探测缓存命中 (端口: %d, %.0f 分钟前探测), 直接复用探测结果",
 			s.Port, probeNow().Sub(probe.probedAt).Minutes()))

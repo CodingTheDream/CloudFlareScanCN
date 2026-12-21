@@ -63,8 +63,22 @@ func parseColoList(s string) []string {
 // probeIPsPerBlock 每个网块的探测 IP 数
 const probeIPsPerBlock = 3
 
-// probeCacheTTL 线路探测缓存有效期
-const probeCacheTTL = 10 * time.Minute
+// 线路探测缓存分钟数的默认值、上限与默认有效期（在设置面板里可调，0 表示每次扫描都重新探测）
+const (
+	defaultProbeCacheMinutes = 10
+	maxProbeCacheMinutes     = 1440
+)
+
+// probeCacheTTLFor 把设置里的缓存分钟数换算成有效期：小于 0 按 0，超过上限按上限
+func probeCacheTTLFor(minutes int) time.Duration {
+	if minutes < 0 {
+		minutes = 0
+	}
+	if minutes > maxProbeCacheMinutes {
+		minutes = maxProbeCacheMinutes
+	}
+	return time.Duration(minutes) * time.Minute
+}
 
 // 线路探测缓存（按端口区分），互斥锁保护；probeNow 时间源可替换以便单测
 var (
@@ -272,15 +286,18 @@ func planIPsOrFallback(plan []planBlock, scope scanScope, sample int) []string {
 	return planIPs(plan)
 }
 
-// cachedProbe 取端口对应的探测缓存，未命中或已过期返回 nil
-func cachedProbe(port int) *lineProbe {
+// cachedProbe 取端口对应的探测缓存，ttl <= 0（不复用缓存）、未命中或已过期返回 nil
+func cachedProbe(port int, ttl time.Duration) *lineProbe {
+	if ttl <= 0 {
+		return nil
+	}
 	probeCacheMu.Lock()
 	defer probeCacheMu.Unlock()
 	probe, ok := probeCache[port]
 	if !ok {
 		return nil
 	}
-	if probeNow().Sub(probe.probedAt) >= probeCacheTTL {
+	if probeNow().Sub(probe.probedAt) >= ttl {
 		return nil // 已过期，需要重新探测
 	}
 	return probe

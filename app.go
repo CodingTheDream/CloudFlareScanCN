@@ -34,8 +34,9 @@ func (a *App) startup(ctx context.Context) {
 	a.speedTesting = false
 }
 
-// StartScan 增加 v4Sample, v6Sample, targetColos, nearbyTopN 参数
-func (a *App) StartScan(version int, port int, maxWorkers int, latencyThreshold int, v4Sample int, v6Sample int, targetColos string, nearbyTopN int) {
+// StartScan 增加 v4Sample, v6Sample, targetColos, nearbyTopN, probeCacheMinutes 参数；
+// probeCacheMinutes 是线路探测缓存的有效分钟数，0 表示每次扫描都重新探测
+func (a *App) StartScan(version int, port int, maxWorkers int, latencyThreshold int, v4Sample int, v6Sample int, targetColos string, nearbyTopN int, probeCacheMinutes int) {
 	a.mu.Lock()
 	if a.scanning || a.speedTesting {
 		a.mu.Unlock()
@@ -50,6 +51,7 @@ func (a *App) StartScan(version int, port int, maxWorkers int, latencyThreshold 
 	scanner := NewScanner(version, port, maxWorkers, latencyThreshold, v4Sample, v6Sample)
 	scanner.TargetColos = parseColoList(targetColos)
 	scanner.NearbyTopN = nearbyTopN
+	scanner.ProbeCacheTTL = probeCacheTTLFor(probeCacheMinutes)
 	a.mu.Lock()
 	a.currentScanner = scanner
 	a.mu.Unlock()

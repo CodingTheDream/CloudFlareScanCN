@@ -405,7 +405,7 @@ func TestBuildScanPlan(t *testing.T) {
 	})
 }
 
-// TestProbeCache 探测缓存：有效期内命中、过期后未命中
+// TestProbeCache 探测缓存：有效期内命中、过期后未命中、有效期为 0 或负数时不复用
 func TestProbeCache(t *testing.T) {
 	// 替换时间源并隔离端口缓存，结束后恢复
 	origNow := probeNow
@@ -422,22 +422,50 @@ func TestProbeCache(t *testing.T) {
 
 	now := time.Unix(1000000, 0)
 	probeNow = func() time.Time { return now }
+	ttl := probeCacheTTLFor(10)
 
 	probe := &lineProbe{probedAt: now}
 	storeProbe(443, probe)
-	if cachedProbe(443) != probe {
+	if cachedProbe(443, ttl) != probe {
 		t.Fatal("有效期内应命中缓存")
 	}
 	now = now.Add(9 * time.Minute)
-	if cachedProbe(443) != probe {
+	if cachedProbe(443, ttl) != probe {
 		t.Fatal("9 分钟后仍应命中缓存")
 	}
+	// 缓存有效期为 0 或负数（设置填 0）时即使刚探测过也不复用
+	if cachedProbe(443, probeCacheTTLFor(0)) != nil {
+		t.Fatal("有效期为 0 时不应命中缓存")
+	}
+	if cachedProbe(443, -time.Minute) != nil {
+		t.Fatal("有效期为负数时不应命中缓存")
+	}
 	now = now.Add(1 * time.Minute) // 恰好达到 10 分钟有效期
-	if cachedProbe(443) != nil {
+	if cachedProbe(443, ttl) != nil {
 		t.Fatal("达到有效期后应视为过期")
 	}
-	if cachedProbe(8443) != nil {
+	if cachedProbe(8443, ttl) != nil {
 		t.Fatal("未缓存的端口应未命中")
+	}
+}
+
+// TestProbeCacheTTLFor 缓存分钟数换算：正常值按分钟，负数按 0，超过上限按上限
+func TestProbeCacheTTLFor(t *testing.T) {
+	cases := []struct {
+		minutes int
+		want    time.Duration
+	}{
+		{0, 0},
+		{-5, 0},
+		{1, time.Minute},
+		{10, 10 * time.Minute},
+		{maxProbeCacheMinutes, time.Duration(maxProbeCacheMinutes) * time.Minute},
+		{maxProbeCacheMinutes + 1, time.Duration(maxProbeCacheMinutes) * time.Minute},
+	}
+	for _, tt := range cases {
+		if got := probeCacheTTLFor(tt.minutes); got != tt.want {
+			t.Errorf("probeCacheTTLFor(%d) = %v, 期望 %v", tt.minutes, got, tt.want)
+		}
 	}
 }
 
