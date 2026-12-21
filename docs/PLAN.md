@@ -53,8 +53,8 @@
 ### 3.3 邻近优先扫描（`probe.go`、`ipgen.go`）
 
 1. **网块**：把 IPv4 网段按 /20 切成 382 个网块（比 /20 更小的网段保持原样）。
-2. **探测**：每个网块随机取 3 个 IP，测量可达性、机房与延迟；结果按端口缓存在内存里 10 分钟。
-   探测被停止时不写缓存，日志如实写「线路探测已中断」。
+2. **探测**：每个网块随机取 3 个 IP，测量可达性、机房与延迟；结果按端口缓存在内存里，默认 10 分钟
+   （V5.0.4 起可在设置面板里调整，0 表示每次扫描都重新探测，见 3.6 节）。探测被停止时不写缓存，日志如实写「线路探测已中断」。
 3. **网块分类**：可达数为 0 → 跳过；命中邻近机房的探测数 ≥ 1 → 邻近；其余 → 普通。
    邻近机房集合：HKG、MFM、TPE、KHH、NRT、HND、KIX、NGO、FUK、CTS、OKA、ICN、SIN、KUL、BKK、DMK、MNL、SGN、HAN、CGK、DPS。
 4. **扫描计划**（纯函数）：
@@ -80,7 +80,7 @@
 - 应用图标换成中性的「CN」图标（`build/appicon.png`，可用 `build/make-icon.ps1` 重新绘制；`build/windows/icon.ico` 由 `wails build` 从它自动生成），不再使用上游作者的个人标志。
 - 保持不变的：`LICENSE`（上游版权声明，MIT 协议要求保留）、文档里「fork 自上游」的出处说明、`CloudFlareScan.py`（上游的旧版脚本，原样保留，本 fork 不维护）。
 
-### 3.6 按机房限制扫描范围（V5.0.2）
+### 3.6 按机房限制扫描范围（V5.0.2 起）
 
 默认的邻近优先扫描除了十来个邻近网块，还会对其余一百多个可达网块做基础采样，这部分占了大约三分之二的测量量；而用户通常只关心东京、新加坡等少数机房。
 
@@ -95,11 +95,17 @@
    扫描结束只汇总选中机房的结果；设置的个数多于线路探测命中的邻近机房数时明说，
    例如「设置取前 2 个邻近机房，但线路探测只命中 1 个：HKG (香港)，其余机房跳过」（V5.0.3 起）。
 5. **作用范围**：只影响 IPv4 扫描。IPv6 扫描沿用原方式，设置了限制时在日志里提示一句。
-6. **后端接口**：`StartScan` 增加最后两个参数 `targetColos string, nearbyTopN int`；`NewScanner` 的签名不变，新增的 `TargetColos`、`NearbyTopN` 是 `Scanner` 的可选字段。
+6. **后端接口**：`StartScan` 增加 `targetColos string, nearbyTopN int`（V5.0.2 起）和 `probeCacheMinutes int`（V5.0.4 起）三个参数；
+   `NewScanner` 的签名不变，新增的 `TargetColos`、`NearbyTopN`、`ProbeCacheTTL` 是 `Scanner` 的可选字段。
 7. **结果只含所选机房（V5.0.3 起）**：扫描范围按网块确定，被选中的网块里仍有少量 IP 实际落到别的机房。V5.0.2 及以前这些 IP 会进结果
    （实测名单 `NRT,SIN` 时约 4%，只扫香港的 22 个网块时约 1.4%；真机上出现过「只扫香港、结果里有 4 个地区」）。
    现在它们的测量照做，但不进结果列表、不发给页面、不计入「已发现」，扫描结束时（包括中途停止）写一行
    「所选机房之外的 IP 未计入结果：LAX 18 个，SJC 10 个，SEA 6 个，共 34 个」。不限定范围时行为不变。
+8. **线路探测缓存可调（V5.0.4 起）**：缓存的是一份线路探测结果（每个 /20 网块的 3 个样本 IP 落在哪个机房、延迟多少），
+   有效期内多次扫描复用的是同一份结果，所以「只扫前 N 个」选出的邻近机房排名和目标网块集合不变
+   （网块里具体测哪些 IP 每次仍是随机抽取的）。设置面板增加「线路探测缓存（分钟，0=不缓存）」，
+   默认 10 分钟，取值 0～1440；填 0 时每次扫描都重新探测（每次多约 20 秒），探测结果仍会写入缓存，之后把设置改回正数时可复用。
+   缓存分钟数经 `probeCacheTTLFor` 换算并钳制，传给 `Scanner.ProbeCacheTTL`；`cachedProbe` 在有效期 ≤ 0 时直接视为未命中。
 
 ### 3.7 多平台构建（V5.0.2 起）
 
@@ -235,6 +241,7 @@ V5.0.3 起，限定模式下落在所选机房之外的 IP 不计入结果：上
 | 13 | Android 版（Wails v3 加前端兼容层，见 3.8 节）：后端拆分、兼容层、Gradle 工程、CI 任务 | 已完成（2026-12-19，两轮真机测试后合并到 `main`） |
 | 14 | 限定范围时结果只含所选机房，邻近机房不足时日志明说（V5.0.3，见 3.6 节） | 已完成（2026-12-19） |
 | 15 | 发布 V5.0.3：Android 正式签名密钥、Linux amd64 改由 Actions 构建、合并 `android` 分支并打标签 | 已完成（2026-12-19，`main` 快进合并，Release 含六个包） |
+| 16 | 线路探测缓存可在设置里调整（0=每次重新探测），发 V5.0.4（见 3.6 节第 8 项） | 进行中（2026-12-21） |
 
 ## 6. 验证方式
 
@@ -244,6 +251,7 @@ V5.0.3 起，限定模式下落在所选机房之外的 IP 不计入结果：上
   `TestParseColoList`、`TestResolveScanScope`、`TestPlanIPsOrFallback`（分类与计划两个测试各含限定模式的子用例）；
   V5.0.3 新增 `TestHandleScanResultRestrictedScope`、`TestHandleScanResultUnrestricted`（限定模式下机房外的结果不进列表、不上报、不计数）、
   `TestFormatExcludedResults`、`TestFormatTopNScopeLine`、`TestLogScanScopeTopNMoreThanRanked`（两行日志的文案与排序）。
+  V5.0.4 扩充 `TestProbeCache`（有效期为 0 或负数时不复用缓存），新增 `TestProbeCacheTTLFor`（分钟数换算与上下限）。
 - 实测用例 `TestLiveIPv4Scan` 默认跳过，设置 `CFSCAN_LIVE=1` 后在真实线路上跑一次完整扫描并打印日志，
   供人工查看：`CFSCAN_LIVE=1 go test -count=1 -run TestLiveIPv4Scan -v .`。
 - 构建与界面验证：`wails build` 后运行 `build/bin/CloudFlareScanCN.exe`。
@@ -269,7 +277,8 @@ V5.0.3 起，限定模式下落在所选机房之外的 IP 不计入结果：上
   清单里的包名、versionCode 50003、versionName 5.0.3、targetSdk 34 都对，共享库按 16 KB 内存页对齐；Linux 两个包的架构（没有搞反）、
   GLIBC 2.34、WebKitGTK 4.0 和可执行位，macOS 包的两个架构切片和 Info.plist 里的版本 5.0.3 都符合。
 - 设置面板的界面验证：正式构建不开放 WebView2 调试端口，改用 Windows 界面自动化（`UIAutomationClient`）操作真实窗口——
-  打开设置、填入两个输入项、保存后重新打开核对是否持久化，再分别以「名单」「前 N 个」「两项留空」「名单不命中」四种设置各跑一次 IPv4 扫描并核对日志。
+  打开设置、填入各个输入项、保存后重新打开核对是否持久化，再分别以「名单」「前 N 个」「两项留空」「名单不命中」四种设置各跑一次 IPv4 扫描并核对日志。
+  V5.0.4 另外验证「线路探测缓存」填 0 时连续两次扫描都会重新探测、填 10 时第二次命中缓存。
 
 ## 7. 已知事项与后续可选项
 
@@ -289,7 +298,8 @@ V5.0.3 起，限定模式下落在所选机房之外的 IP 不计入结果：上
 - **Android 版的签名密钥要保管好**：正式密钥只在仓库 Secrets 和所有者的本机备份里各有一份。Secrets 在 GitHub 上读不回来，
   两份都丢了以后的新版本就不能覆盖安装。签名不同的包（例如 V5.0.3 之前的测试包）要先卸载才能装，应用里的设置会丢。
 - **限制范围只对 IPv4 生效**：IPv6 扫描没有邻近优先，也不受这两个设置影响。
-- **缓存只在内存里**：重启程序后首次扫描会重新探测（约 20 秒）。
+- **缓存只在内存里**：重启程序后首次扫描会重新探测（约 20 秒）。缓存有效期默认 10 分钟，可在设置里改为 0～1440 分钟，0 表示每次扫描都重新探测。
+  重新探测后邻近机房的排名可能变化，但同一个网块落到哪个机房通常比较稳定，重探不一定换机房。
 - **IPv6 没有做邻近优先**：只享受了新的度量方式。
 - **测速部分基本未改**：地区测速与完全测速的逻辑保持原样，只修了 TLS 端口判断。
 - **界面只能打补丁**：前端是取回的压缩产物，较大的界面改动需要重写带源码的前端（调用契约见附录）。
@@ -300,11 +310,12 @@ V5.0.3 起，限定模式下落在所选机房之外的 IP 不计入结果：上
 
 前端产物：`frontend/dist/assets/index-814ff2ac.js`（Vue 3 + Vite 打包，单行，约 80KB；运行时占前约 66K 字符，应用组件在其后）。本仓库的副本相对官方产物的修改见 3.5 节、3.6 节和 `frontend/README.md`；下面的锚点都仍然唯一。
 
-**调用的后端方法**（均为 `app.go` 中 `App` 的导出方法；V5.0.2 起 `StartScan` 多了最后两个参数，其余签名不变）：
+**调用的后端方法**（均为 `app.go` 中 `App` 的导出方法；V5.0.2 起 `StartScan` 多了 `targetColos`、`nearbyTopN` 两个参数，
+V5.0.4 起又多了 `probeCacheMinutes`，其余签名不变）：
 
 | 方法 | 前端传入的实参 |
 |---|---|
-| `StartScan(version, port, maxWorkers, latencyThreshold, v4Sample, v6Sample, targetColos, nearbyTopN)` | `4` 或 `6`；端口下拉框（默认 443）；线程默认 150；延迟上限默认 220；V4 采样默认 1；V6 采样默认 100；机房名单（默认空字符串）；前 N 个（默认 0）。设置持久化在 localStorage 的 `cf-scanner-settings` |
+| `StartScan(version, port, maxWorkers, latencyThreshold, v4Sample, v6Sample, targetColos, nearbyTopN, probeCacheMinutes)` | `4` 或 `6`；端口下拉框（默认 443）；线程默认 150；延迟上限默认 220；V4 采样默认 1；V6 采样默认 100；机房名单（默认空字符串）；前 N 个（默认 0）；线路探测缓存分钟数（默认 10，0=每次重新探测）。设置持久化在 localStorage 的 `cf-scanner-settings` |
 | `StartRegionSpeedTest(regionCode, maxCount, port)` | 地区码（去空格并转大写）；测速数量（默认 10，界面限制 1–50）；端口 |
 | `StartFullSpeedTest(maxCount, port)` | 测速数量；端口 |
 | `ExportResults(results, mode)` | 测速结果数组；`"csv"` 或 `"cm"` |
@@ -329,6 +340,6 @@ V5.0.3 起，限定模式下落在所选机房之外的 IP 不计入结果：上
 | 日志里的地区统计 | `地区统计（共 $` |
 | 新增按钮的插入位置（第二行按钮开头） | `w("div",Xl,[w("button"` |
 | 设置默认值 | `T={maxWorkers:150,latencyThreshold:220` |
-| 保存设置时的写回 | `E.targetColos=` |
-| 调用后端方法的包装函数 | `function Vl(e,t,s,n,i,o,r,a)` |
+| 保存设置时的写回 | `E.targetColos=`（V5.0.4 新增的缓存在 `E.nearbyTopN=` 之后） |
+| 调用后端方法的包装函数 | `function Vl(e,t,s,n,i,o,r,a,u)` |
 | 设置面板的页脚（新增设置行插在它之前） | `,w("div",Uc,` |
